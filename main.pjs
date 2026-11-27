@@ -1,0 +1,12 @@
+$meta
+  title = CRAFT O Supervivencia Zombi
+  shortTitle = Craft o Zombis
+  description = ¿Sobrevivirás a las oleadas zombi? Juega en tu navegador: elige clase (Guerrero, Clérigo, Nigromante, Mago, Exploradora élfica), sube habilidades
+  image = https://user.uploads.dev/file/f1e40fbd1ce1dedb68d354e305f4a627.png
+  icon = https://user.uploads.dev/file/2f7cfec0d32dbd772c6f04ef059b5123.jpg
+  tags = juego, minecraft, voxel, zombis, supervivencia, oleadas, fabricación
+
+generateText = {import:ai-text-plugin}
+createServerSocket = {import:server-plugin}
+
+
