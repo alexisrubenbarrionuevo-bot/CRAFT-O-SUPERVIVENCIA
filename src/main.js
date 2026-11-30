@@ -27,6 +27,7 @@ let world = null, player = null;
 let mode = null; // 'craft' | 'zs' | 'dig' | 'ride' | map tag
 let running = false, paused = true, dead = false;
 let cancelLoad = false;
+let loadToken = 0; // cada arranque invalida el anterior: nunca dos cargas a la vez
 let chunkMeshes = new Map(); // "cx,cz" -> THREE.Mesh
 let chunkGroup = null;
 let renderR = 4; // radio de chunks
@@ -88,8 +89,8 @@ function wireMenu() {
   for (const [id, tag] of [["playM1Btn", "M-1"], ["playM3Btn", "M-3"], ["playM999Btn", "M-999"], ["playM1000Btn", "M-1000"], ["playM77Btn", "M-77"], ["playM78Btn", "M-78"], ["playM79Btn", "M-79"], ["playMCrtrsBtn", "M-Crtrs"], ["playZsCraftBtn", "M-ZS"], ["playLowBtn", "LOW"], ["svM1000Btn", "M-1000"]]) {
     on($(id), "click", () => startGame(tag));
   }
-  on($("svLoadXBtn"), "click", () => { cancelLoad = true; });
-  on($("craftLoadXBtn"), "click", () => { cancelLoad = true; });
+  on($("svLoadXBtn"), "click", () => { loadToken++; cancelLoad = true; });
+  on($("craftLoadXBtn"), "click", () => { loadToken++; cancelLoad = true; });
   on($("resumeBtn"), "click", () => resumeGame());
   on($("respawnBtn2"), "click", () => respawn());
   on($("menuBtn"), "click", () => pauseGame());
@@ -159,9 +160,10 @@ function lockPointer() {
 }
 
 // ---------- pantallas de carga (con progreso REAL: nunca se quedan fijas) ----------
-async function driveLoadAsync(kind, steps) {
+async function driveLoadAsync(kind, steps, tok) {
   // kind: 'zs' | 'craft'. steps: lista de [etiqueta, fn].
   // El contador baja de 23/10 a 0 a medida que se completan pasos reales.
+  // tok: si otro arranque lo invalida, esta carga se aborta en silencio.
   const scr = kind === "zs" ? $("svLoadScreen") : $("craftLoadScreen");
   const num = kind === "zs" ? $("svLoadNum") : $("craftLoadNum");
   const fill = kind === "zs" ? $("svLoadBarFill") : $("craftLoadBarFill");
@@ -171,16 +173,17 @@ async function driveLoadAsync(kind, steps) {
   const total = steps.length;
   const start = kind === "zs" ? 23 : 10;
   for (let i = 0; i < total; i++) {
-    if (cancelLoad) { show(scr, false); return false; }
+    if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const [label, fn] = steps[i];
     if (stat) stat.textContent = label;
-    try { await fn(); } catch (e) { console.warn("[load]", label, e); }
+    try { await fn(tok); } catch (e) { console.warn("[load]", label, e); }
+    if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const left = Math.round(start * (1 - (i + 1) / total));
     if (num) num.textContent = String(left);
     if (fill) fill.style.width = Math.round(((i + 1) / total) * 100) + "%";
     // cede un frame para que la barra se pinte
     await new Promise((r) => requestAnimationFrame(r));
-    if (cancelLoad) { show(scr, false); return false; }
+    if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
   }
   show(scr, false);
   return true;
@@ -189,6 +192,7 @@ async function driveLoadAsync(kind, steps) {
 // ---------- arranque de partida ----------
 async function startGame(tag) {
   if (!booted) { toast("El núcleo aún carga… espera 2 s"); return; }
+  const myTok = ++loadToken; // invalida cualquier carga anterior en curso
   if (isTouchDevice()) goFullscreen(); // gesto del botón = pantalla completa nativa
   hideAllModals(); show($("menu"), true);
   mode = tag;
@@ -207,11 +211,11 @@ async function startGame(tag) {
     ["Iniciando música…", async () => { try { const m = await import("./music.js"); if (m.startTitle || m.start) { /* suena en el menú */ } } catch (e) {} }],
     ["Cargando texturas…", async () => { await ensureAtlas(); }],
     ["Generando terreno…", async () => { await warmupChunks(spawnFor(tag)); }],
-    ["Construyendo la arena…", async () => { await buildInitialMeshes(); }],
+    ["Construyendo la arena…", async (tok) => { await buildInitialMeshes(tok); }],
     ["Despertando zombis…", async () => { await new Promise((r) => setTimeout(r, 30)); }],
   ];
-  const ok = await driveLoadAsync(kind, steps);
-  if (!ok) { toast("Carga cancelada"); return; }
+  const ok = await driveLoadAsync(kind, steps, myTok);
+  if (!ok || myTok !== loadToken) { if (myTok === loadToken) toast("Carga cancelada"); return; }
   beginPlay(tag);
 }
 
@@ -252,7 +256,7 @@ function groundHeight(x, z, fromTop) {
   return FLAT_H + 1;
 }
 
-async function buildInitialMeshes() {
+async function buildInitialMeshes(tok) {
   ensureRenderer();
   if (!chunkGroup) { chunkGroup = new THREE.Group(); scene.add(chunkGroup); }
   const pcx = Math.floor(player ? player.pos.x / CHUNK : spawnPoint.x / CHUNK);
@@ -261,11 +265,12 @@ async function buildInitialMeshes() {
   for (let dx = -renderR; dx <= renderR; dx++)
     for (let dz = -renderR; dz <= renderR; dz++) jobs.push([pcx + dx, pcz + dz]);
   jobs.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
+  let n = 0;
   for (const [cx, cz] of jobs) {
+    if (tok !== loadToken || cancelLoad) return; // arranque más nuevo (o ✕): parar
     remeshChunk(cx, cz);
-    // cede cada 4 chunks para no congelar la barra
-    if ((cx * 7 + cz * 13) % 4 === 0) await new Promise((r) => setTimeout(r, 0));
-    if (cancelLoad) return;
+    // cede cada 2 chunks para no congelar la barra ni el botón ✕
+    if (++n % 2 === 0) await new Promise((r) => setTimeout(r, 0));
   }
 }
 
@@ -1618,6 +1623,7 @@ function hud() {
 
 // ---------- bucle ----------
 let lastT = 0, lastChunk = "";
+let meshPending = []; // chunks por mallar: 2 por frame para no pegar tirones al caminar
 function tick(t) {
   requestAnimationFrame(tick);
   if (!renderer || !running || paused) return;
@@ -1679,14 +1685,17 @@ function tick(t) {
   }
   tickParticles(dt);
   tickOven(dt);
-  // remesh al cambiar de chunk
+  // remesh al cambiar de chunk: se encola por cercanía y se mallan 2 por
+  // frame (mallar de golpe hasta 17 chunks nuevos = segundos congelado en móvil)
   const ck = Math.floor(player.pos.x / CHUNK) + "," + Math.floor(player.pos.z / CHUNK);
   if (ck !== lastChunk) {
     lastChunk = ck;
     const [pcx, pcz] = ck.split(",").map(Number);
+    meshPending = [];
     for (let dx = -renderR; dx <= renderR; dx++) for (let dz = -renderR; dz <= renderR; dz++) {
-      if (!chunkMeshes.has(pcx + dx + "," + (pcz + dz))) remeshChunk(pcx + dx, pcz + dz);
+      if (!chunkMeshes.has(pcx + dx + "," + (pcz + dz))) meshPending.push([pcx + dx, pcz + dz]);
     }
+    meshPending.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
     // descarga lejos
     for (const k of [...chunkMeshes.keys()]) {
       const [cx, cz] = k.split(",").map(Number);
@@ -1694,6 +1703,12 @@ function tick(t) {
         const m = chunkMeshes.get(k);
         chunkGroup.remove(m); m.geometry.dispose(); chunkMeshes.delete(k);
       }
+    }
+  }
+  if (meshPending.length) {
+    for (let i = 0; i < 2 && meshPending.length; i++) {
+      const [cx, cz] = meshPending.shift();
+      if (!chunkMeshes.has(cx + "," + cz)) remeshChunk(cx, cz);
     }
   } else if (world.dirtyChunks.size) {
     for (const k of [...world.dirtyChunks]) {
