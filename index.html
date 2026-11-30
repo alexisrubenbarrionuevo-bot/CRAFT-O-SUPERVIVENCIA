@@ -1462,6 +1462,48 @@ self.rpc = {
   #touchBtns { position: absolute; right: 14px; bottom: 86px; display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
   #touchBtns button { width: 64px; height: 64px; border-radius: 50%; font-size: 15px; background: rgba(0,0,0,.5); color: #fff; border: 2px solid rgba(255,255,255,.4); }
   #touchBtns button.on { border-color: #4caf50; box-shadow: 0 0 10px #4caf50; }
+  #powBtn, #zoomBtn, #gyroBtn, #gyroWalkBtn { display: none; } /* sin función en este núcleo: fuera del táctil */
+  /* ── modo ANDROID (nativo): imagen limpia + sin barras + táctil grande ── */
+  body.android #cineVig { display: none; } /* fuera grano + viñeta: imagen nítida */
+  body.android #gameWrap canvas { filter: none; } /* sin saturación forzada */
+  body.android #topBtns, body.android #leftCol { display: none; } /* barras ocultas… */
+  body.android.showTop #topBtns { display: flex; } /* …salvo que las pidas con ☰ */
+  body.android.showLeft #leftCol { display: block; } /* …o con 💬 */
+  body.android #joy { width: 128px; height: 128px; left: 16px; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+  body.android #touchBtns { right: 12px; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); gap: 10px; }
+  body.android #touchBtns button { width: 72px; height: 72px; font-size: 26px; background: rgba(0,0,0,.55); }
+  body.android #hotbar { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  body.android #svOvenBtn { top: auto; bottom: calc(300px + env(safe-area-inset-bottom, 0px)); }
+  body.android #svShelterBtn { top: auto; bottom: calc(348px + env(safe-area-inset-bottom, 0px)); }
+  /* ── ajustes tras foto en móvil 390px: nada se pisa ── */
+  body.android #forgeMM { display: none; } /* minimapa heredado sin datos: círculo negro fuera */
+  /* mando clásico: joystick abajo-izquierda (moverse), acciones abajo-derecha */
+  body.android #joy { left: 14px; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+  /* diamante PV/XP pequeño arriba-izquierda (libera la zona del joystick) */
+  body.android #forgeDia { left: 10px; top: calc(150px + env(safe-area-inset-top, 0px)); bottom: auto; transform: scale(.4); transform-origin: top left; opacity: .78; }
+  /* barras de estado más pequeñas */
+  body.android #forgeExp { width: min(300px, 58vw); }
+  body.android #forgeST, body.android #forgeMana { width: 110px; }
+  body.android #forgeSTOuter { height: 12px; }
+  /* en horizontal el diamante vuelve abajo-izquierda (no pisa al joystick) */
+  @media (max-height: 500px) {
+    body.android #forgeDia { top: auto; bottom: 10px; transform: none; zoom: .4; }
+  }
+  body.android .slot { width: 38px; height: 38px; }
+  body.android .slot canvas { width: 30px; height: 30px; }
+  body.android .slot span { font-size: 8px; }
+  body.android #hotbar { gap: 3px; padding: 4px; zoom: .8; } /* 9 slots caben en 390px */
+  body.android #svOvenBtn { top: calc(64px + env(safe-area-inset-top, 0px)) !important; bottom: auto !important; right: 10px !important; }
+  body.android #svShelterBtn { top: calc(112px + env(safe-area-inset-top, 0px)) !important; bottom: auto !important; right: 10px !important; }
+  #andMenuBtn, #andChatBtn { display: none; }
+  body.android #andMenuBtn, body.android #andChatBtn { display: block; position: fixed; z-index: 71; width: 46px; height: 46px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; border: 2px solid rgba(255,255,255,.5); font-size: 21px; cursor: pointer; }
+  body.android #andMenuBtn { right: 10px; top: calc(10px + env(safe-area-inset-top, 0px)); }
+  body.android #andChatBtn { left: 10px; top: calc(10px + env(safe-area-inset-top, 0px)); }
+  /* aviso de girar a horizontal (solo Android en vertical y jugando) */
+  #andRotate { display: none; }
+  body.android.portrait #andRotate:not([hidden]) { display: flex; position: fixed; inset: 0; z-index: 75; flex-direction: column; gap: 10px; align-items: center; justify-content: center; background: rgba(0,0,0,.88); color: #fff; font-size: 20px; text-align: center; padding: 20px; }
+  body.android.portrait #andRotate b { font-size: 30px; }
+  body.android.portrait #andRotate button { background: #2b7a2b; color: #fff; border: 2px solid #fff; border-radius: 10px; padding: 10px 18px; font-size: 17px; cursor: pointer; }
   /* main menu: Multiverse Drive cartridge on a CRT TV (CSS-only — the 16 MB console GLB stays out of the build) */
   #menu { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 12px; overflow-y: auto;
     background: #000; } /* solid black title background (planet backdrop removed per user request) */
@@ -3316,6 +3358,7 @@ button { touch-action: manipulation; }
       <div class="lanOpts">
         <label>Nombre de la sala <input id="lanRoomNameInput" maxlength="24" placeholder="Sala LAN" autocomplete="off"></label>
         <label>Contraseña (opcional) <input id="lanPassInput" maxlength="64" placeholder="vacía = libre" autocomplete="off"></label>
+        <label>🎮 Tipo de juego <select id="lanGameSelect"></select></label>
       </div>
       <div class="svSecret">
         <div><b>🔑 Unirse con código</b><small>El código lo muestra quien creó la sala</small></div>
@@ -3333,6 +3376,7 @@ button { touch-action: manipulation; }
     </div>
     <div id="lanRoomView" hidden>
       <div class="lanCodeRow"><span>Código de sala</span><b id="lanCodeBig">–</b><button class="ghost" id="lanCopyBtn" title="Copiar código">📋</button></div>
+      <div class="lanGameRow"><span>🎮 Tipo de juego</span><select id="lanGameRoom"></select><button class="ghost" id="lanPlayBtn" title="Entrar a jugar con este tipo">▶ Jugar</button></div>
       <div id="lanCount">1/5</div>
       <ul id="lanRoster"></ul>
       <div id="lanChatLog"></div>
@@ -3348,6 +3392,10 @@ button { touch-action: manipulation; }
 #lanPanel .lanSub { color: #e8f2dd; font-size: 14px; margin: 0 0 8px; }
 #lanPanel .lanStatus { background: rgba(0,0,0,.5); border: 1px solid #ffd97a; color: #ffd97a; border-radius: 8px; padding: 8px 10px; font-size: 13px; margin: 0 0 8px; text-align: left; }
 #lanPanel input { background: rgba(0,0,0,.4); color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 6px; padding: 8px 10px; font-size: 16px; width: 150px; outline: none; }
+#lanPanel select { background: rgba(0,0,0,.4); color: #fff; border: 1px solid rgba(255,255,255,.4); border-radius: 6px; padding: 8px 10px; font-size: 15px; width: 100%; box-sizing: border-box; outline: none; }
+#lanPanel .lanGameRow { display: flex; align-items: center; justify-content: center; gap: 10px; color: #e8f2dd; margin: 0 0 8px; flex-wrap: wrap; }
+#lanPanel .lanGameRow select { width: auto; min-width: 200px; }
+#lanPanel #lanPlayBtn { font-size: 17px; padding: 8px 18px; }
 #lanPanel .lanOpts { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
 #lanPanel .lanOpts label { flex: 1 1 160px; display: flex; flex-direction: column; gap: 4px; color: #e8f2dd; font-size: 13px; text-align: left; }
 #lanPanel .lanOpts input { width: 100%; box-sizing: border-box; }
@@ -3413,6 +3461,38 @@ button { touch-action: manipulation; }
   #skinGrid { width: 100%; max-height: 34vh; }
 }
 </style>
+<script>
+// Aviso si el núcleo del juego no carga (caché vieja o src/main.js ausente):
+// sin él el menú, LAN y skins funcionan, pero Jugar no puede arrancar.
+(function(){
+  function aviso(){
+    try {
+      if (document.getElementById('bootWarn')) return;
+      var d = document.createElement('div');
+      d.id = 'bootWarn';
+      d.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99;background:#3a1414;color:#ffd9d9;border:2px solid #c22e2e;border-radius:10px;padding:10px 12px;font-size:13px;text-align:center';
+      d.textContent = '';
+      var s = document.createElement('span');
+      s.innerHTML = '⚠ El núcleo del juego (src/main.js) no cargó: el menú, LAN y skins funcionan, pero <b>Jugar</b> necesita ese archivo (o recarga sin caché: Ctrl+Mayús+R). ';
+      d.appendChild(s);
+      var x = document.createElement('button');
+      x.id = 'bootWarnX';
+      x.textContent = '✕';
+      x.style.marginLeft = '8px';
+      x.addEventListener('click', function(){ d.remove(); });
+      d.appendChild(x);
+      document.body.appendChild(d);
+    } catch(e){}
+  }
+  window.addEventListener('error', function(e){
+    try {
+      var t = (e && e.target) || {};
+      var src = t.src || e.filename || '';
+      if (src && String(src).indexOf('src/main.js') !== -1) aviso();
+    } catch(err){}
+  }, true);
+})();
+</script>
 <script>
 // Runs before the game module: ignore unhandled errors thrown by third-party
 // browser extensions (e.g. wallet inpage.js injectors run in page context on

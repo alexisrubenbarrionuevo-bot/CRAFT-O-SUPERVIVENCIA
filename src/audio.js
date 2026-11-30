@@ -61,6 +61,12 @@ export const sfx = {
   shoot() { tone(220, 0.12, "triangle", 0.11, 70); noise(0.06, 3000, 0.08); }, // bowstring twang
   block() { tone(220, 0.08, "square", 0.1); noise(0.08, 3500, 0.08); setTimeout(() => tone(165, 0.1, "square", 0.07), 60); }, // shield clank
   munch() { for (let i = 0; i < 3; i++) setTimeout(() => noise(0.07, 900, 0.12), i * 110); },
+  step(soft) { noise(0.05, soft ? 500 : 1100, 0.05); }, // pisada: tierra vs piedra
+  night() {
+    // grillos nocturnos: 3 chirridos agudos + soplo de viento
+    for (let i = 0; i < 3; i++) setTimeout(() => tone(4200 + Math.random() * 600, 0.06, "sine", 0.025), i * 160);
+    setTimeout(() => noise(0.8, 400, 0.03), 200);
+  },
   boom() { noise(0.7, 220, 0.28); tone(90, 0.5, "sawtooth", 0.16, 30); },
   fuse() { noise(0.9, 4000, 0.07); },
   xp() { tone(880, 0.08, "sine", 0.06, 1320); },

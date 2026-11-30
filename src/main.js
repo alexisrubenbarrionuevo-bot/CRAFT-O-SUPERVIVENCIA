@@ -1,0 +1,1906 @@
+// Núcleo del juego (reconstruido): arranque, menús, vóxeles 3D, CRAFT y SUPERVIVENCIA ZOMBI.
+// Reutiliza el motor existente: src/world.js (terreno), src/textures.js (atlas),
+// src/player.js (física), src/music.js + src/audio.js (sonido, opcional).
+import * as THREE from "https://esm.sh/three@0.160.0";
+import {
+  B, BLOCK_NAMES, World, CHUNK, WORLD_H, FLAT_H, SEA, SV_SEED,
+  ARENA_CX, ARENA_CZ, ARENA_FLOOR, PLANET_C,
+  DIG_CX, DIG_CZ, DIG_TOP, SV_M1000_CX, SV_M1000_CZ, SV_M1000_FLOOR,
+  setWorldSeed,
+  faceTile, isOpaque, isSolid, planetFrame,
+} from "./world.js";
+import { TILE, ATLAS_TILE, loadSprites, createAtlasCanvas } from "./textures.js";
+import { Player } from "./player.js";
+
+const $ = (id) => document.getElementById(id);
+const show = (el, on = true) => { if (el) el.hidden = !on; };
+const on = (el, ev, fn) => { if (el) el.addEventListener(ev, fn); };
+function toast(msg, ms = 2600) {
+  const t = $("toast"); if (!t) return;
+  t.textContent = msg; t.style.opacity = "1";
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.opacity = "0"), ms);
+}
+// ---------- boot state ----------
+let booted = false;
+let renderer = null, scene = null, camera = null, atlasTex = null;
+let world = null, player = null;
+let mode = null; // 'craft' | 'zs' | 'dig' | 'ride' | map tag
+let running = false, paused = true, dead = false;
+let cancelLoad = false;
+let chunkMeshes = new Map(); // "cx,cz" -> THREE.Mesh
+let chunkGroup = null;
+let renderR = 4; // radio de chunks
+let zombies = []; // mobs del modo ZS (zombis, creepers, arañas, esqueletos, brutos)
+let arrows = []; // flechas de esqueletos
+let wave = 0, coins = 0, xp = 0, level = 1, hp = 20, maxHp = 20;
+let dmgMul = 1, regenHp = 0, shopDiscount = 0;
+// clase elegida: {hp,dmg,speed,regen,discount,blocks}
+let pClass = null;
+try { pClass = JSON.parse(localStorage.getItem("czs_class") || "null"); } catch (e) { pClass = null; }
+if (!pClass) pClass = { id: "soldado" };
+// tienda: PV + fase entre oleadas
+let shopHp = 100, shopMax = 100, shopPhase = false, shopT = 0, nextWaveT = 0, shopTab = "buy", shopCat = "todo";
+// horno ZS/CRAFT: carne cruda -> cocinada (el horno del menú)
+let rawMeat = 0, cookedMeat = 0, cookT = 0, cooking = false;
+// refugio: cabaña buscable en la arena + kits construibles (tienda)
+let shelterPos = null;
+// huellas/partículas al correr
+let particles = [], footAcc = 0;
+let runTime = 0;
+const keys = {};
+const input = { forward: false, back: false, left: false, right: false, jump: false, sneak: false, sprint: false };
+let hotbar = [B.GRASS, B.DIRT, B.STONE, B.LOG, B.PLANKS, B.GLASS, B.BRICK, B.COBBLE, B.TORCH];
+let selSlot = 0;
+let dayTime = 0.35, dayCycle = true;
+let spawnPoint = { x: 8, y: FLAT_H + 2, z: 8 };
+
+// ---------- menú ----------
+function hideAllModals() {
+  for (const id of ["playPanel", "svClassPanel", "svSecretsPanel", "placePanel", "svMapsPanel", "lowPanel", "atlanPanel", "svShopPanel", "svSkillPanel", "zsOvenPanel"]) show($(id), false);
+}
+function openPlayPanel() {
+  hideAllModals(); show($("playPanel"), true);
+}
+function wireMenu() {
+  on($("mdPress"), "click", openPlayPanel);
+  on($("startBtn"), "click", () => startGame("craft"));
+  on($("svMenuBtn"), "click", () => openClassPanel("zs"));
+  on($("digMenuBtn"), "click", () => startGame("dig"));
+  on($("playCraftBtn"), "click", () => startGame("craft"));
+  on($("playZsBtn"), "click", () => openClassPanel("zs"));
+  on($("playDigBtn"), "click", () => startGame("dig"));
+  on($("playRideBtn"), "click", () => startGame("ride"));
+  // tienda y clase en el HUD de ZS
+  on($("svShopBtn"), "click", () => openShop());
+  on($("svClassBtn"), "click", () => openClassPanel(mode));
+  on($("svM999ClassBtn"), "click", () => openClassPanel(mode));
+  on($("svShopXBtn"), "click", () => closeShop());
+  on($("svBuyBtn"), "click", () => { shopTab = "buy"; renderShop(); });
+  on($("svSellBtn"), "click", () => { shopTab = "sell"; renderShop(); });
+  on($("svClassXBtn"), "click", () => show($("svClassPanel"), false));
+  on($("svClassStartBtn"), "click", confirmClass);
+  on($("svClassGoBtn"), "click", confirmClass);
+  on($("svClassReadyBtn"), "click", confirmClass);
+  on($("playLanBtn"), "click", () => { if (window.lanRoom) window.lanRoom.open(); else toast("LAN no disponible"); });
+  on($("playSkinBtn"), "click", () => show($("skinPanel"), true));
+  on($("playXBtn"), "click", () => show($("playPanel"), false));
+  on($("playDoneBtn"), "click", () => show($("playPanel"), false));
+  for (const [id, tag] of [["playM1Btn", "M-1"], ["playM3Btn", "M-3"], ["playM999Btn", "M-999"], ["playM1000Btn", "M-1000"], ["playM77Btn", "M-77"], ["playM78Btn", "M-78"], ["playM79Btn", "M-79"], ["playMCrtrsBtn", "M-Crtrs"], ["playZsCraftBtn", "M-ZS"], ["playLowBtn", "LOW"], ["svM1000Btn", "M-1000"]]) {
+    on($(id), "click", () => startGame(tag));
+  }
+  on($("svLoadXBtn"), "click", () => { cancelLoad = true; });
+  on($("craftLoadXBtn"), "click", () => { cancelLoad = true; });
+  on($("resumeBtn"), "click", () => resumeGame());
+  on($("respawnBtn2"), "click", () => respawn());
+  on($("menuBtn"), "click", () => pauseGame());
+  on($("flyBtn"), "click", () => { if (player) { player.fly = !player.fly; toast(player.fly ? "✈ Volar: SÍ" : "✈ Volar: no"); } });
+  on($("dayBtn"), "click", () => { dayCycle = !dayCycle; toast(dayCycle ? "☀ Ciclo día/noche: SÍ" : "☀ Día fijo"); });
+  on($("fsBtn"), "click", () => {
+    try {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    } catch (e) {}
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) { closeOven(); return; }
+      if ($("svShopPanel") && !$("svShopPanel").hidden) { closeShop(); return; }
+      if ($("svClassPanel") && !$("svClassPanel").hidden) { show($("svClassPanel"), false); return; }
+      if ($("playPanel") && !$("playPanel").hidden) show($("playPanel"), false);
+      else if (running && !paused) pauseGame();
+    }
+    if ((e.key === "e" || e.key === "E") && running && !paused && spawnPoint.planet) {
+      if ($("svShopPanel") && !$("svShopPanel").hidden) closeShop(); else openShop();
+    }
+    if (e.key === "p" || e.key === "P") { if (running) (paused ? resumeGame() : pauseGame()); }
+    if (e.key === "f" || e.key === "F") { if (player && running && !paused) { player.fly = !player.fly; toast(player.fly ? "✈ Volar: SÍ" : "✈ Volar: no"); } }
+    if (e.key === "h" || e.key === "H") {
+      if (!running || paused) return;
+      if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) closeOven(); else openOven();
+    }
+    if (e.key === "t" || e.key === "T") { if (running && !paused && spawnPoint.planet) pointToShelter(); }
+  });
+  // botones del horno + refugio junto a la tienda (se crean una vez)
+  if (!$("svOvenBtn")) {
+    const mk = (id, txt, title, fn) => {
+      const b = document.createElement("button");
+      b.id = id; b.textContent = txt; b.title = title;
+      b.style.cssText = "position:fixed;z-index:30;background:rgba(0,0,0,.55);color:#fff;border:2px solid rgba(255,155,46,.8);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:15px";
+      b.addEventListener("click", fn);
+      document.body.appendChild(b);
+      return b;
+    };
+    const o = mk("svOvenBtn", "🔥 Horno", "Horno: cocinar carne (H)", () => { if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) closeOven(); else openOven(); });
+    o.style.right = "12px"; o.style.top = "240px";
+    const s = mk("svShelterBtn", "🏠 Refugio", "Dónde está mi refugio (T)", () => pointToShelter());
+    s.style.right = "12px"; s.style.top = "282px";
+  }
+}
+
+function pauseGame() {
+  if (!running) return;
+  paused = true;
+  show($("menu"), true); show($("resumeBtn"), true);
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+}
+function resumeGame() {
+  if (!running) return;
+  show($("menu"), false); show($("resumeBtn"), false);
+  paused = false;
+  lockPointer();
+}
+function lockPointer() {
+  try {
+    if (renderer && renderer.domElement && matchMedia("(pointer:fine)").matches && !document.pointerLockElement) {
+      const p = renderer.domElement.requestPointerLock();
+      if (p && p.catch) p.catch(() => { window.__noLock = true; });
+    }
+  } catch (e) { window.__noLock = true; }
+}
+
+// ---------- pantallas de carga (con progreso REAL: nunca se quedan fijas) ----------
+async function driveLoadAsync(kind, steps) {
+  // kind: 'zs' | 'craft'. steps: lista de [etiqueta, fn].
+  // El contador baja de 23/10 a 0 a medida que se completan pasos reales.
+  const scr = kind === "zs" ? $("svLoadScreen") : $("craftLoadScreen");
+  const num = kind === "zs" ? $("svLoadNum") : $("craftLoadNum");
+  const fill = kind === "zs" ? $("svLoadBarFill") : $("craftLoadBarFill");
+  const stat = kind === "zs" ? $("svLoadStat") : $("craftLoadStat");
+  cancelLoad = false;
+  show(scr, true);
+  const total = steps.length;
+  const start = kind === "zs" ? 23 : 10;
+  for (let i = 0; i < total; i++) {
+    if (cancelLoad) { show(scr, false); return false; }
+    const [label, fn] = steps[i];
+    if (stat) stat.textContent = label;
+    try { await fn(); } catch (e) { console.warn("[load]", label, e); }
+    const left = Math.round(start * (1 - (i + 1) / total));
+    if (num) num.textContent = String(left);
+    if (fill) fill.style.width = Math.round(((i + 1) / total) * 100) + "%";
+    // cede un frame para que la barra se pinte
+    await new Promise((r) => requestAnimationFrame(r));
+    if (cancelLoad) { show(scr, false); return false; }
+  }
+  show(scr, false);
+  return true;
+}
+
+// ---------- arranque de partida ----------
+async function startGame(tag) {
+  if (!booted) { toast("El núcleo aún carga… espera 2 s"); return; }
+  if (isTouchDevice()) goFullscreen(); // gesto del botón = pantalla completa nativa
+  hideAllModals(); show($("menu"), true);
+  mode = tag;
+  const isZS = tag === "zs" || tag === "M-79" || tag === "M-1" || tag === "M-Crtrs";
+  const kind = isZS ? "zs" : "craft";
+  if (isZS) show($("craftLoadScreen"), false); else show($("svLoadScreen"), false);
+  // semilla del mundo: la arena (planeta, pozo, bolsillos M-*) vive en la semilla -1;
+  // CRAFT y monturas usan el llano clásico (semilla 0). Mundo fresco por modo.
+  const arena = tag !== "craft" && tag !== "ride";
+  try { setWorldSeed(arena ? SV_SEED : 0); } catch (e) {}
+  world = new World();
+  if (player) player.world = world;
+  for (const [k, m] of chunkMeshes) { if (chunkGroup) chunkGroup.remove(m); m.geometry.dispose(); }
+  chunkMeshes.clear();
+  const steps = [
+    ["Iniciando música…", async () => { try { const m = await import("./music.js"); if (m.startTitle || m.start) { /* suena en el menú */ } } catch (e) {} }],
+    ["Cargando texturas…", async () => { await ensureAtlas(); }],
+    ["Generando terreno…", async () => { await warmupChunks(spawnFor(tag)); }],
+    ["Construyendo la arena…", async () => { await buildInitialMeshes(); }],
+    ["Despertando zombis…", async () => { await new Promise((r) => setTimeout(r, 30)); }],
+  ];
+  const ok = await driveLoadAsync(kind, steps);
+  if (!ok) { toast("Carga cancelada"); return; }
+  beginPlay(tag);
+}
+
+function spawnFor(tag) {
+  if (tag === "zs" || tag === "M-79" || tag === "M-1" || tag === "M-Crtrs") return { x: ARENA_CX + 6, y: ARENA_FLOOR + 2, z: ARENA_CZ + 6, planet: true };
+  if (tag === "M-1000") return { x: SV_M1000_CX + 8, y: SV_M1000_FLOOR + 2, z: SV_M1000_CZ + 8 };
+  if (tag === "dig") return { x: DIG_CX + DIG_SHAFT_R + 3, y: DIG_TOP + 2, z: DIG_CZ };
+  if (tag === "M-1" || tag === "M-3" || tag === "M-999") return { x: 600 + 8, y: FLAT_H + 2, z: 8 };
+  return { x: 8, y: FLAT_H + 3, z: 20 };
+}
+
+async function ensureAtlas() {
+  if (atlasTex) return;
+  try { await loadSprites(); } catch (e) { console.warn("sprites", e); }
+  const cv = createAtlasCanvas();
+  atlasTex = new THREE.CanvasTexture(cv);
+  atlasTex.magFilter = THREE.NearestFilter;
+  atlasTex.minFilter = THREE.NearestMipmapLinearFilter;
+  atlasTex.colorSpace = THREE.SRGBColorSpace;
+}
+
+async function warmupChunks(sp) {
+  if (!world) world = new World();
+  // suelo bajo el spawn
+  const gx = Math.floor(sp.x), gz = Math.floor(sp.z);
+  let gy = sp.y;
+  for (let y = Math.min(sp.y + 4, WORLD_H - 1); y > 0; y--) {
+    if (isSolid(world.getBlock(gx, y, gz))) { gy = y + 1; break; }
+  }
+  spawnPoint = { x: sp.x + 0.5, y: gy + 0.01, z: sp.z + 0.5, planet: !!sp.planet };
+}
+
+function groundHeight(x, z, fromTop) {
+  const top = fromTop === undefined ? WORLD_H - 1 : Math.min(WORLD_H - 1, Math.floor(fromTop));
+  for (let y = top; y > 0; y--) {
+    if (isSolid(world.getBlock(Math.floor(x), y, Math.floor(z)))) return y + 1;
+  }
+  return FLAT_H + 1;
+}
+
+async function buildInitialMeshes() {
+  ensureRenderer();
+  if (!chunkGroup) { chunkGroup = new THREE.Group(); scene.add(chunkGroup); }
+  const pcx = Math.floor(player ? player.pos.x / CHUNK : spawnPoint.x / CHUNK);
+  const pcz = Math.floor(player ? player.pos.z / CHUNK : spawnPoint.z / CHUNK);
+  const jobs = [];
+  for (let dx = -renderR; dx <= renderR; dx++)
+    for (let dz = -renderR; dz <= renderR; dz++) jobs.push([pcx + dx, pcz + dz]);
+  jobs.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
+  for (const [cx, cz] of jobs) {
+    remeshChunk(cx, cz);
+    // cede cada 4 chunks para no congelar la barra
+    if ((cx * 7 + cz * 13) % 4 === 0) await new Promise((r) => setTimeout(r, 0));
+    if (cancelLoad) return;
+  }
+}
+
+function beginPlay(tag) {
+  ensureRenderer();
+  if (!player) player = new Player(world, new THREE.Vector3(spawnPoint.x, spawnPoint.y, spawnPoint.z));
+  player.pos.set(spawnPoint.x, spawnPoint.y, spawnPoint.z);
+  player.vel = { x: 0, y: 0, z: 0 };
+  player.yaw = Math.PI * 0.25; player.pitch = -0.1;
+  player.fly = tag === "M-ZS" || tag === "ride";
+  player.planetUp = spawnPoint.planet ? { x: 0, y: 1, z: 0 } : null;
+  applyClass();
+  dead = false; hp = maxHp; wave = 0; coins = 0; xp = 0; level = 1;
+  shopHp = shopMax = 100; shopPhase = false; runTime = 0;
+  rawMeat = 0; cookedMeat = 0; cooking = false; cookT = 0;
+  clearZombies();
+  // refugio buscable: cabaña con baliza cerca del spawn (solo arena ZS)
+  shelterPos = null;
+  if (spawnPoint.planet) {
+    try { shelterPos = buildShelterAt(Math.round(spawnPoint.x) + 16, Math.round(spawnPoint.z) + 12); } catch (e) { shelterPos = null; }
+  }
+  show($("menu"), false); show($("death"), false);
+  show($("hud"), true);
+  // HUD de ZS visible solo en la arena
+  show($("svBar"), !!spawnPoint.planet);
+  show($("svShopBtn"), !!spawnPoint.planet);
+  show($("svClassBtn"), !!spawnPoint.planet);
+  show($("svShopHp"), !!spawnPoint.planet);
+  show($("beltGold"), !!spawnPoint.planet);
+  if ($("beltGold")) $("beltGold").hidden = false;
+  running = true; paused = false;
+  buildHotbar(); updateViewItem();
+  keepAwake();
+  portraitOk = false; portraitPaused = false; // cada partida arranca en horizontal
+  updateOrientation();
+  if (isTouchDevice() && !dead && spawnPoint.planet && window.innerHeight > window.innerWidth) {
+    setTimeout(() => toast("🔄 Gira el móvil (horizontal) para ver más campo"), 6000);
+  }
+  import("./skins.js").then((m) => { try { m.paintPaperDoll(); } catch (e) {} }).catch(() => {}); // muñeco "Tú" del HUD
+  toast(tag === "zs" ? "⚔ ¡Sobrevive a la horda!" : tag === "dig" ? "⛏ Excava hacia abajo…" : "⛏ ¡A construir!");
+  if (tag === "craft" || tag === "ride") setTimeout(() => toast("🏹 Arco de caza listo: clic para disparar y cazar"), 2500);
+  if (spawnPoint.planet && shelterPos) setTimeout(() => toast("🏠 Hay un REFUGIO con baliza cerca — pulsa T para localizarlo · dentro te curas y aguantas el doble"), 4000);
+  if (spawnPoint.planet) setTimeout(() => { ensureOvenPanel(); renderOven(); }, 1000);
+  try {
+    const c = parseInt(localStorage.getItem("czs_plays") || "0", 10) + 1;
+    localStorage.setItem("czs_plays", String(c));
+    if ($("playCount")) $("playCount").textContent = "🎮 Partidas: " + c;
+  } catch (e) {}
+  lockPointer();
+  hud();
+  const svT = $("svTimer"); if (svT && spawnPoint.planet) svT.hidden = false;
+  if (spawnPoint.planet) nextWave();
+}
+
+// ---------- renderer + meshing ----------
+function ensureRenderer() {
+  if (renderer) return;
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.domElement.id = "gameView";
+  renderer.domElement.style.cssText = "position:fixed;inset:0;z-index:0;";
+  document.body.prepend(renderer.domElement);
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87b5e5);
+  scene.fog = new THREE.Fog(0x87b5e5, 40, 160);
+  camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 600);
+  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x6a5a40, 0.95);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff2d0, 1.1);
+  sun.position.set(60, 100, 30);
+  scene.add(sun);
+  scene.userData.sun = sun; scene.userData.hemi = hemi;
+  window.addEventListener("resize", () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+  buildViewmodel();
+  wirePointer();
+  wireTouch();
+  requestAnimationFrame(tick);
+}
+
+const FACES = [
+  { d: [0, 1, 0], c: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [0, 1, 0], [1, 1, 1], [1, 1, 0]], shade: 1.0, t: 0 },
+  { d: [0, -1, 0], c: [[0, 0, 0], [1, 0, 1], [0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], shade: 0.55, t: 1 },
+  { d: [1, 0, 0], c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]], shade: 0.8, t: 2 },
+  { d: [-1, 0, 0], c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 0, 0], [0, 1, 1], [0, 1, 0]], shade: 0.8, t: 2 },
+  { d: [0, 0, 1], c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 0, 1], [1, 1, 1], [0, 1, 1]], shade: 0.7, t: 2 },
+  { d: [0, 0, -1], c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], shade: 0.7, t: 2 },
+];
+function tileUV(tile) {
+  const cols = 16, rows = 4;
+  const c = tile % cols, r = Math.floor(tile / cols);
+  const x0 = c / cols, x1 = (c + 1) / cols;
+  const y1 = 1 - r / rows, y0 = 1 - (r + 1) / rows;
+  return [x0, y0, x1, y1];
+}
+function remeshChunk(cx, cz) {
+  const key = cx + "," + cz;
+  const old = chunkMeshes.get(key);
+  if (old) { chunkGroup.remove(old); old.geometry.dispose(); chunkMeshes.delete(key); }
+  const pos = [], nrm = [], uv = [], col = [], idx = [];
+  // datos locales 3x3 para vecinos rápidos
+  const datas = {};
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    const k = (cx + dx) + "," + (cz + dz);
+    let c = world.chunks.get(k);
+    if (!c) c = world.getChunk(cx + dx, cz + dz);
+    datas[dx + "," + dz] = c;
+  }
+  const diffs = world.diffs;
+  function getFast(x, y, z) {
+    if (y < 0) return B.BEDROCK;
+    if (y >= WORLD_H) return B.AIR;
+    const d = diffs.get(x + "," + y + "," + z);
+    if (d !== undefined) return d;
+    const ccx = Math.floor(x / CHUNK), ccz = Math.floor(z / CHUNK);
+    const arr = datas[(ccx - cx) + "," + (ccz - cz)];
+    if (!arr) return B.AIR;
+    return arr[(y * CHUNK + (z - ccz * CHUNK)) * CHUNK + (x - ccx * CHUNK)];
+  }
+  // rango vertical: recorta aire hasta el primer/último sólido de este chunk
+  let yMin = WORLD_H, yMax = 0;
+  const base = datas["0,0"];
+  for (let lx = 0; lx < CHUNK; lx += 2) for (let lz = 0; lz < CHUNK; lz += 2) {
+    for (let y = 0; y < WORLD_H; y += 4) {
+      const id = base[(y * CHUNK + lz) * CHUNK + lx];
+      if (id !== B.AIR) { if (y < yMin) yMin = y; if (y > yMax) yMax = y; }
+    }
+  }
+  if (yMax === 0) return; // chunk vacío
+  yMin = Math.max(0, yMin - 4); yMax = Math.min(WORLD_H - 1, yMax + 4);
+  for (let y = yMin; y <= yMax; y++) {
+    for (let lx = 0; lx < CHUNK; lx++) for (let lz = 0; lz < CHUNK; lz++) {
+      const id = base[(y * CHUNK + lz) * CHUNK + lx];
+      if (id === B.AIR) continue;
+      const x = cx * CHUNK + lx, z = cz * CHUNK + lz;
+      for (const f of FACES) {
+        const nb = getFast(x + f.d[0], y + f.d[1], z + f.d[2]);
+        if (isOpaque(nb)) continue;
+        const tile = faceTile(id, f.t);
+        const [u0, v0, u1, v1] = tileUV(tile);
+        const corners = f.c;
+        const uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]];
+        const b = pos.length / 3;
+        for (let k = 0; k < 6; k++) {
+          pos.push(x + corners[k][0], y + corners[k][1], z + corners[k][2]);
+          nrm.push(f.d[0], f.d[1], f.d[2]);
+          uv.push(uvs[k][0], uvs[k][1]);
+          col.push(f.shade, f.shade, f.shade);
+        }
+        for (let k = 0; k < 6; k++) idx.push(b + k);
+      }
+    }
+  }
+  if (!idx.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: atlasTex, vertexColors: true, alphaTest: 0.5 }));
+  m.matrixAutoUpdate = false;
+  chunkGroup.add(m);
+  chunkMeshes.set(key, m);
+}
+
+// ---------- puntero / táctil ----------
+function wirePointer() {
+  const el = renderer.domElement;
+  document.addEventListener("mousemove", (e) => {
+    if (paused || !running) return;
+    if (document.pointerLockElement === el) {
+      player.yaw -= e.movementX * 0.0026;
+      player.pitch -= e.movementY * 0.0026;
+    } else if (window.__noLock && (e.buttons & 1) && e.target === el) {
+      player.yaw -= e.movementX * 0.004;
+      player.pitch -= e.movementY * 0.004;
+    } else return;
+    player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch));
+  });
+  document.addEventListener("pointerlockerror", () => { window.__noLock = true; });
+  el.addEventListener("click", () => { if (running && !paused && !window.__noLock) lockPointer(); });
+  el.addEventListener("mousedown", (e) => {
+    if (!running || paused || dead) return;
+    if (document.pointerLockElement !== el && matchMedia("(pointer:fine)").matches && !window.__noLock) return;
+    if (e.button === 0) breakBlock();
+    else if (e.button === 2) placeBlock();
+  });
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.addEventListener("keydown", (e) => {
+    keys[e.code] = true;
+    if (e.code === "Space") input.jump = true;
+    if (e.code === "ShiftLeft" || e.code === "ShiftRight") input.sneak = true;
+    if (e.code.startsWith("Digit")) {
+      const n = parseInt(e.code.slice(5), 10);
+      if (n >= 1 && n <= 9) { selSlot = n - 1; buildHotbar(); }
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    keys[e.code] = false;
+    if (e.code === "Space") input.jump = false;
+    if (e.code === "ShiftLeft" || e.code === "ShiftRight") input.sneak = false;
+  });
+  document.addEventListener("pointerlockchange", () => {
+    if (document.pointerLockElement !== el && running && !paused && matchMedia("(pointer:fine)").matches && !dead) {
+      // al perder el puntero se pausa (como el original con resumeBtn)
+      pauseGame();
+    }
+  });
+  window.addEventListener("wheel", (e) => {
+    if (!running || paused) return;
+    selSlot = (selSlot + (e.deltaY > 0 ? 1 : 8)) % 9;
+    buildHotbar(); updateViewItem();
+  }, { passive: true });
+}
+function wireTouch() {
+  const joy = $("joy"), knob = $("joyKnob"), view = $("touchView");
+  let joyId = null, lookId = null, lx = 0, ly = 0;
+  const setKnob = (dx, dy) => { if (knob) knob.style.transform = `translate(${dx}px,${dy}px)`; };
+  if (joy) {
+    joy.addEventListener("touchstart", (e) => { joyId = e.changedTouches[0].identifier; e.preventDefault(); }, { passive: false });
+    window.addEventListener("touchmove", (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyId) {
+          const r = joy.getBoundingClientRect();
+          let dx = t.clientX - (r.left + r.width / 2), dy = t.clientY - (r.top + r.height / 2);
+          const m = Math.hypot(dx, dy) || 1, max = 44;
+          if (m > max) { dx = (dx / m) * max; dy = (dy / m) * max; }
+          setKnob(dx, dy);
+          input.forward = input._tF = dy < -12; input.back = input._tB = dy > 12;
+          input.left = input._tL = dx < -12; input.right = input._tR = dx > 12;
+        } else if (t.identifier === lookId && player) {
+          player.yaw -= (t.clientX - lx) * 0.006;
+          player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch - (t.clientY - ly) * 0.006));
+          lx = t.clientX; ly = t.clientY;
+        }
+      }
+    }, { passive: true });
+    window.addEventListener("touchend", (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyId) { joyId = null; setKnob(0, 0); input._tF = input._tB = input._tL = input._tR = input.forward = input.back = input.left = input.right = false; }
+        if (t.identifier === lookId) lookId = null;
+      }
+    });
+  }
+  if (view) {
+    view.addEventListener("touchstart", (e) => {
+      const t = e.changedTouches[0];
+      lookId = t.identifier; lx = t.clientX; ly = t.clientY;
+    }, { passive: true });
+  }
+  on($("jumpBtn"), "touchstart", (e) => { input.jump = true; e.preventDefault(); });
+  on($("jumpBtn"), "touchend", () => (input.jump = false));
+  on($("breakBtn"), "touchstart", (e) => { e.preventDefault(); if (!paused) breakBlock(); });
+  on($("placeBtn"), "touchstart", (e) => { e.preventDefault(); if (!paused) placeBlock(); });
+  on($("fireBtn"), "touchstart", (e) => { e.preventDefault(); if (!paused) breakBlock(); });
+  on($("invTouchBtn"), "touchstart", (e) => { e.preventDefault(); cycleHotbar(); });
+}
+function cycleHotbar() { selSlot = (selSlot + 1) % 9; buildHotbar(); }
+
+// ---------- brazo del jugador en primera persona ----------
+// Antebrazo + bloque que llevas en la mano (color según el slot elegido).
+const BLOCK_COLORS = {
+  [B.GRASS]: 0x6cc24a, [B.DIRT]: 0x8a5f3c, [B.STONE]: 0x828282, [B.LOG]: 0x6e5128,
+  [B.LEAVES]: 0x2f9e44, [B.SAND]: 0xddd29b, [B.PLANKS]: 0xb08a4f, [B.GLASS]: 0xbfe9ff,
+  [B.BRICK]: 0xa34a38, [B.COBBLE]: 0x7a7a7a, [B.BEDROCK]: 0x333333, [B.TORCH]: 0xffd94d,
+  [B.IRON]: 0xd8a077, [B.GOLD]: 0xf5c542, [B.DIAMOND]: 0x5ef2e0,
+};
+let vmGroup = null, vmItem = null, swingT = 0, bobT = 0;
+function buildViewmodel() {
+  if (vmGroup || !camera || !scene) return;
+  try { scene.add(camera); } catch (e) {}
+  vmGroup = new THREE.Group();
+  const arm = new THREE.Mesh(
+    new THREE.BoxGeometry(0.11, 0.11, 0.42),
+    new THREE.MeshLambertMaterial({ color: 0xd9a066 }) // manga/tono de piel
+  );
+  arm.position.set(0.3, -0.3, -0.42);
+  arm.rotation.x = 0.25;
+  const sleeve = new THREE.Mesh(
+    new THREE.BoxGeometry(0.13, 0.13, 0.2),
+    new THREE.MeshLambertMaterial({ color: 0x3a6ea5 }) // manga azul
+  );
+  sleeve.position.set(0.3, -0.29, -0.18);
+  sleeve.rotation.x = 0.25;
+  vmItem = new THREE.Mesh(
+    new THREE.BoxGeometry(0.15, 0.15, 0.15),
+    new THREE.MeshLambertMaterial({ color: 0x6cc24a })
+  );
+  vmItem.position.set(0.36, -0.24, -0.62);
+  vmItem.rotation.set(0.4, 0.6, 0);
+  vmGroup.add(arm, sleeve, vmItem);
+  camera.add(vmGroup);
+  updateViewItem();
+}
+function updateViewItem() {
+  if (!vmItem) return;
+  if (clubTime > 0) { vmItem.material.color.setHex(0x5a3a1e); vmItem.material.emissive.setHex(0x000000); return; } // garrote en mano
+  const c = BLOCK_COLORS[hotbar[selSlot]];
+  vmItem.material.color.setHex(c === undefined ? 0x999999 : c);
+  vmItem.material.emissive.setHex(hotbar[selSlot] === B.TORCH ? 0x664400 : 0x000000);
+}
+function tickViewmodel(dt, moving) {
+  if (!vmGroup) return;
+  if (moving) bobT += dt * 9; // balanceo al andar
+  if (swingT > 0) {
+    swingT -= dt;
+    const k = Math.max(0, swingT) / 0.28; // 1 -> 0
+    const punch = Math.sin(k * Math.PI);
+    vmGroup.position.z = -punch * 0.22; // puñetazo hacia adelante
+    vmGroup.position.y = Math.sin(bobT) * 0.025 - punch * 0.08;
+  } else { vmGroup.position.z = 0; vmGroup.position.y = Math.sin(bobT) * 0.025; }
+}
+// ---------- romper / poner ----------
+const _rc = { t: 0 };
+function rayVoxel(maxD = 8) {
+  const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(player.pitch, player.yaw, 0, "YXZ"));
+  const o = { x: player.pos.x, y: player.pos.y + player.eyeY(), z: player.pos.z };
+  let x = Math.floor(o.x), y = Math.floor(o.y), z = Math.floor(o.z);
+  const stx = Math.sign(dir.x), sty = Math.sign(dir.y), stz = Math.sign(dir.z);
+  const tdx = stx !== 0 ? Math.abs(1 / dir.x) : 1e9;
+  const tdy = sty !== 0 ? Math.abs(1 / dir.y) : 1e9;
+  const tdz = stz !== 0 ? Math.abs(1 / dir.z) : 1e9;
+  let tmx = stx !== 0 ? (stx > 0 ? (x + 1 - o.x) * tdx : (o.x - x) * tdx) : 1e9;
+  let tmy = sty !== 0 ? (sty > 0 ? (y + 1 - o.y) * tdy : (o.y - y) * tdy) : 1e9;
+  let tmz = stz !== 0 ? (stz > 0 ? (z + 1 - o.z) * tdz : (o.z - z) * tdz) : 1e9;
+  let nx = 0, ny = 0, nz = 0, t = 0;
+  for (let i = 0; i < 64; i++) {
+    if (tmx < tmy && tmx < tmz) { x += stx; t = tmx; tmx += tdx; nx = -stx; ny = 0; nz = 0; }
+    else if (tmy < tmz) { y += sty; t = tmy; tmy += tdy; nx = 0; ny = -sty; nz = 0; }
+    else { z += stz; t = tmz; tmz += tdz; nx = 0; ny = 0; nz = -stz; }
+    if (t > maxD) return null;
+    const id = world.getBlock(x, y, z);
+    if (id !== B.AIR && id !== B.WATER) return { x, y, z, nx, ny, nz, id };
+  }
+  return null;
+}
+function breakBlock() {
+  if (!world || !player) return;
+  const craftBow = !spawnPoint.planet; // en CRAFT el arco de caza es infinito
+  if ((bowTime > 0 || craftBow) && running && !paused) shootPlayerArrow(); // el clic también dispara
+  // primero bichos (clic en enemigo = golpe)
+  if (hitMob()) return;
+  const h = rayVoxel();
+  if (!h) return;
+  if (h.id === B.BEDROCK) { toast("⛏ Irrompible"); return; }
+  swingT = 0.28;
+  S("dig", h.id); S("break");
+  world.setBlock(h.x, h.y, h.z, B.AIR);
+  queueRemeshAround(h.x, h.z);
+  gainBlock(h.id);
+}
+function placeBlock() {
+  if (!world || !player) return;
+  const h = rayVoxel();
+  if (!h) return;
+  const x = h.x + h.nx, y = h.y + h.ny, z = h.z + h.nz;
+  if (world.getBlock(x, y, z) !== B.AIR) return;
+  // no poner dentro del jugador
+  const p = player.pos;
+  if (x === Math.floor(p.x) && (y === Math.floor(p.y) || y === Math.floor(p.y + 1)) && z === Math.floor(p.z)) return;
+  S("place");
+  swingT = 0.28;
+  world.setBlock(x, y, z, hotbar[selSlot]);
+  queueRemeshAround(x, z);
+}
+function queueRemeshAround(x, z) {
+  const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+  remeshChunk(cx, cz);
+  if (x - cx * CHUNK === 0) remeshChunk(cx - 1, cz);
+  if (x - cx * CHUNK === CHUNK - 1) remeshChunk(cx + 1, cz);
+  if (z - cz * CHUNK === 0) remeshChunk(cx, cz - 1);
+  if (z - cz * CHUNK === CHUNK - 1) remeshChunk(cx, cz + 1);
+}
+
+// ---------- inventario mínimo / hotbar ----------
+const inv = {};
+function gainBlock(id) {
+  inv[id] = (inv[id] || 0) + 1;
+  if ($("invTotals")) $("invTotals").textContent = Object.values(inv).reduce((a, b) => a + b, 0) + " bloques";
+}
+function buildHotbar() {
+  const bar = $("hotbar"); if (!bar) return;
+  bar.innerHTML = "";
+  const names = BLOCK_NAMES;
+  hotbar.forEach((id, i) => {
+    const d = document.createElement("div");
+    d.className = "slot" + (i === selSlot ? " sel" : "");
+    d.title = names[id] || ("Bloque " + id);
+    d.innerHTML = `<span>${i + 1}</span><b style="font-size:11px">${shortName(id)}</b>`;
+    d.addEventListener("pointerdown", (e) => { e.preventDefault(); selSlot = i; buildHotbar(); updateViewItem(); });
+    bar.appendChild(d);
+  });
+  const sel = $("selName");
+  if (sel) { sel.textContent = names[hotbar[selSlot]] || ""; sel.style.opacity = "1"; clearTimeout(sel._t); sel._t = setTimeout(() => (sel.style.opacity = "0"), 1200); }
+}
+function shortName(id) {
+  const n = BLOCK_NAMES[id] || "?";
+  return n.length > 7 ? n.slice(0, 7) : n;
+}
+
+// ---------- sonidos (procedurales, sin archivos) ----------
+let sfxMod = null;
+function S(fn, ...a) {
+  try {
+    (sfxMod ? Promise.resolve(sfxMod) : import("./audio.js").then((m) => (sfxMod = m))).then((m) => {
+      try { const f = m.sfx[fn]; if (f) f(...a); } catch (e) {}
+    }).catch(() => {});
+  } catch (e) {}
+}
+// ---------- clases ----------
+const CLASSES = [
+  { id: "soldado", icon: "⚔", name: "Soldado", desc: "30 PV · daño ×1.5 · el clásico que aguanta la horda.", hp: 30, dmg: 1.5, speed: 1, regen: 0, discount: 0, blocks: 0 },
+  { id: "explorador", icon: "🏹", name: "Explorador", desc: "20 PV · corre ×1.4 · golpe ×1 · ideal para huir y pillar monedas.", hp: 20, dmg: 1, speed: 1.4, regen: 0, discount: 0, blocks: 0 },
+  { id: "constructor", icon: "🛡", name: "Constructor", desc: "24 PV · empieza con 64 bloques · 20% descuento en la tienda.", hp: 24, dmg: 1, speed: 1, regen: 0, discount: 0.2, blocks: 64 },
+  { id: "medico", icon: "🩺", name: "Médico", desc: "22 PV · se cura solo +1 PV cada 2 s · daño ×0.8.", hp: 22, dmg: 0.8, speed: 1, regen: 0.5, discount: 0, blocks: 0 },
+];
+let pendingMode = "zs";
+function classById(id) { return CLASSES.find((c) => c.id === id) || CLASSES[0]; }
+function openClassPanel(tag) {
+  if (!booted) { toast("El núcleo aún carga… espera 2 s"); return; }
+  pendingMode = tag || "zs";
+  hideAllModals();
+  const box = $("svClassCards");
+  if (box) {
+    box.innerHTML = "";
+    const cur = classById(pClass && pClass.id);
+    for (const c of CLASSES) {
+      const d = document.createElement("button");
+      d.className = "classCard" + (c.id === cur.id ? " sel" : "");
+      d.style.cssText = "display:block;width:100%;text-align:left;margin:6px 0;padding:10px 12px;border-radius:10px;border:2px solid " + (c.id === cur.id ? "#ffd94d" : "rgba(255,255,255,.3)") + ";background:rgba(0,0,0,.4);color:#fff;cursor:pointer;font-size:14px";
+      d.innerHTML = `<b style="font-size:17px">${c.icon} ${c.name}</b><br><span style="color:#e8f2dd">${c.desc}</span>`;
+      d.addEventListener("click", () => { pClass = { id: c.id }; try { localStorage.setItem("czs_class", JSON.stringify(pClass)); } catch (e) {} openClassPanel(pendingMode); });
+      box.appendChild(d);
+    }
+  }
+  const rl = $("svReadyLine");
+  if (rl) rl.textContent = `✅ ${classById(pClass && pClass.id).icon} ${classById(pClass && pClass.id).name} — pulsa ▶ para jugar`;
+  const rb = $("svClassReadyBtn"); if (rb) rb.hidden = false;
+  show($("menu"), true); show($("svClassPanel"), true);
+}
+async function confirmClass() {
+  const tag = pendingMode || "zs";
+  show($("svClassPanel"), false);
+  if (running && !paused && spawnPoint.planet && mode === tag) {
+    // cambio de clase en plena partida: se aplica al instante
+    applyClass(); hp = Math.min(hp, maxHp); toast(`${classById(pClass.id).icon} Ahora eres ${classById(pClass.id).name}`);
+    return;
+  }
+  await startGame(tag);
+}
+function applyClass() {
+  const c = classById(pClass && pClass.id);
+  maxHp = c.hp; dmgMul = c.dmg; regenHp = c.regen; shopDiscount = c.discount || 0;
+  if (player) {
+    player.walkSpeed = 6.4 * (c.speed || 1);
+    player.sprintSpeed = 8.0 * (c.speed || 1);
+  }
+  if (c.blocks) { inv[B.COBBLE] = (inv[B.COBBLE] || 0) + c.blocks; }
+}
+function price(base) { return Math.max(1, Math.round(base * (1 - shopDiscount))); }
+
+// ---------- bichos del modo ZS ----------
+const MOBS = {
+  zombie: { icon: "🧟", name: "Zombi", hp: 3, speed: 2.2, dmg: 2, coins: 10, xp: 5, c1: 0x3f9e3f, c2: 0x5fd45f, scale: 1, ai: "chase", reach: 2.3, unlock: 1 },
+  creeper: { icon: "💥", name: "Creeper", hp: 4, speed: 2.7, dmg: 7, coins: 14, xp: 8, c1: 0x46b93c, c2: 0x2e7d27, scale: 1, ai: "explode", reach: 2.2, unlock: 2 },
+  spider: { icon: "🕷", name: "Araña", hp: 2, speed: 4.3, dmg: 1.5, coins: 8, xp: 6, c1: 0x2b2b33, c2: 0xd23b3b, scale: 0.8, ai: "leap", reach: 1.3, unlock: 3 },
+  skeleton: { icon: "💀", name: "Esqueleto", hp: 3, speed: 1.9, dmg: 2, coins: 16, xp: 9, c1: 0xcfcfcf, c2: 0x8a8a8a, scale: 1, ai: "shooter", reach: 1.3, unlock: 4 },
+  brute: { icon: "👹", name: "Bruto", hp: 14, speed: 1.5, dmg: 5, coins: 30, xp: 20, c1: 0x7a2e2e, c2: 0xff7a3c, scale: 1.6, ai: "chase", reach: 2.6, unlock: 5 },
+};
+// golpe cuerpo a cuerpo con el alcance del arma (zombi 2.3 = espada, bruto 2.6 = garrote)
+function meleeHit(z, d, dt) {
+  const reach = z.T.reach || 1.1;
+  if (d < reach) {
+    if (z.swing <= 0) z.swing = 0.4; // alza el arma para el tajo
+    hurtPlayer(dt * (z.T.dmg + wave * 0.3));
+  }
+}
+function clearZombies() {
+  for (const z of zombies) scene && scene.remove(z.mesh);
+  zombies = [];
+  for (const a of arrows) scene && scene.remove(a.mesh);
+  arrows = [];
+  for (const p of pickups) scene && scene.remove(p.mesh);
+  pickups = [];
+  for (const p of particles) scene && scene.remove(p.mesh);
+  particles = [];
+  bowTime = 0;
+}
+function mobMat(color) { return new THREE.MeshLambertMaterial({ color }); }
+// Ojos rojos VARIADOS: cada araña/bruto sale con su propio brillo
+// (rojo sangre, naranja brasa, violeta, rosa, amarillo tóxico…).
+function redEyeColor() {
+  const pool = [0xff2222, 0xff4400, 0xff6600, 0xff2255, 0xcc22ff, 0xffcc00, 0xff0000, 0xff3300];
+  return pool[(Math.random() * pool.length) | 0];
+}
+// Construye el modelo con cara, brazos, piernas y arma según el tipo.
+// Devuelve {group, armL, armR, legL, legR, extras, mats} para animar en tickMobs.
+function buildMobModel(type, T) {
+  const g = new THREE.Group();
+  const mats = [];
+  const M = (c) => { const m = mobMat(c); mats.push(m); return m; };
+  const s = T.scale || 1;
+  const box = (w, h, d, mat) => new THREE.Mesh(new THREE.BoxGeometry(w * s, h * s, d * s), mat);
+  let armL = null, armR = null, legL = null, legR = null;
+  const extras = [];
+  if (type === "spider") {    // araña: cuerpo bajo y ancho, 6 patas finas, 4 ojos con color variado por bicho, colmillos
+    const body = box(0.9, 0.45, 0.7, M(T.c1)); body.position.y = 0.55 * s; g.add(body);
+    const head = box(0.5, 0.35, 0.4, M(T.c1)); head.position.set(0, 0.5 * s, 0.5 * s); g.add(head);
+    const eyeM = new THREE.MeshBasicMaterial({ color: redEyeColor() });
+    [[-0.13, 0.06, 0.21, 0.09], [0.13, 0.06, 0.21, 0.09], [-0.06, -0.05, 0.21, 0.06], [0.06, -0.05, 0.21, 0.06]].forEach(([ex, ey, ez, es]) => {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(es, es, 0.02), eyeM);
+      e.position.set(ex * s, ey * s + 0.5 * s, ez * s + 0.5 * s); g.add(e);
+    });
+    const fangM = M(0xf2f2f2);
+    [-1, 1].forEach((q) => {
+      const f = box(0.07, 0.22, 0.07, fangM);
+      f.position.set(q * 0.16 * s, 0.28 * s, 0.68 * s); f.rotation.x = 0.3; g.add(f);
+    });
+    // 6 patas (3 por lado), pivote arriba para menear
+    ["L", "R"].forEach((side) => {
+      for (let i = 0; i < 3; i++) {
+        const piv = new THREE.Group();
+        piv.position.set((side === "L" ? -0.45 : 0.45) * s, 0.6 * s, (0.25 - i * 0.25) * s);
+        const leg = box(0.5, 0.09, 0.09, M(T.c1));
+        leg.position.x = (side === "L" ? -0.25 : 0.25) * s;
+        piv.add(leg); piv.rotation.z = (side === "L" ? 1 : -1) * 0.5;
+        g.add(piv); extras.push({ piv, ph: i * 2.1 + (side === "L" ? 0 : 3.1) });
+      }
+    });
+  } else if (type === "creeper") {
+    // creeper clásico: sin brazos, 4 patitas, cara con ojos + boca en T
+    const body = box(0.6, 1.1, 0.4, M(T.c1)); body.position.y = 0.95 * s; g.add(body);
+    const head = box(0.55, 0.55, 0.5, M(T.c2)); head.position.y = 1.75 * s; g.add(head);
+    const dark = new THREE.MeshBasicMaterial({ color: 0x101010 });
+    [[-0.14, 0.08], [0.14, 0.08]].forEach(([ex, ey]) => {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.02), dark);
+      e.position.set(ex * s, ey * s, 0.26 * s); head.add(e);
+    });
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.02), dark);
+    mouth.position.set(0, -0.08 * s, 0.26 * s); head.add(mouth);
+    const lipL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.02), dark);
+    const lipR = lipL.clone();
+    lipL.position.set(-0.11 * s, -0.17 * s, 0.26 * s); lipR.position.set(0.11 * s, -0.17 * s, 0.26 * s);
+    head.add(lipL, lipR);
+    // 4 patitas cortas con pivote para el meneo
+    const mkLeg = (qx, qz) => {
+      const piv = new THREE.Group(); piv.position.set(qx * s, 0.4 * s, qz * s);
+      const l = box(0.2, 0.4, 0.2, M(T.c1)); l.position.y = -0.2 * s; piv.add(l); g.add(piv);
+      extras.push({ piv, ph: (qx + qz) * 2 });
+    };
+    mkLeg(-0.18, 0.12); mkLeg(0.18, 0.12); mkLeg(-0.18, -0.12); mkLeg(0.18, -0.12);
+  } else if (T.ai === "graze") {
+    // pasivos de 4 patas: cuerpo, cabeza con morro, cuernos/lana según tipo
+    const body = box(0.9, 0.6, 0.55, M(T.c1)); body.position.y = 0.7 * s; g.add(body);
+    if (type === "sheep") {
+      const wool = box(1.0, 0.75, 0.65, M(0xffffff)); wool.position.y = 0.75 * s; g.add(wool);
+    }
+    const head = box(0.42, 0.42, 0.42, M(T.c2)); head.position.set(0, 0.95 * s, 0.45 * s); g.add(head);
+    const snout = box(0.24, 0.16, 0.06, M(type === "pig" ? 0xd97f7f : 0xcaa27e));
+    snout.position.set(0, 0.88 * s, 0.68 * s); g.add(snout);
+    const eyeM = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
+    [-1, 1].forEach((q) => {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.02), eyeM);
+      e.position.set(q * 0.13 * s, 1.0 * s, 0.67 * s); g.add(e);
+    });
+    if (type === "cow") {
+      [-1, 1].forEach((q) => {
+        const horn = box(0.07, 0.22, 0.07, M(0xe8e0d0));
+        horn.position.set(q * 0.26 * s, 1.2 * s, 0.42 * s); horn.rotation.z = -q * 0.35; g.add(horn);
+      });
+    }
+    if (type === "pig") {
+      const tail = box(0.06, 0.06, 0.2, M(T.c1));
+      tail.position.set(0, 0.75 * s, -0.4 * s); tail.rotation.x = 0.5; g.add(tail);
+    }
+    // 4 patas con pivote
+    const mkLegP = (qx, qz) => {
+      const piv = new THREE.Group(); piv.position.set(qx * s, 0.42 * s, qz * s);
+      const l = box(0.18, 0.42, 0.18, M(T.c1)); l.position.y = -0.21 * s; piv.add(l); g.add(piv);
+      extras.push({ piv, ph: (qx + qz) * 2 });
+    };
+    mkLegP(-0.28, 0.18); mkLegP(0.28, 0.18); mkLegP(-0.28, -0.18); mkLegP(0.28, -0.18);
+  } else {
+    // humanoides: zombi, esqueleto, bruto — torso, cabeza con cara, 2 brazos + 2 piernas con pivote
+    const bodyH = 1.1 * s;
+    const body = box(0.6, bodyH, 0.35, M(T.c1)); body.position.y = bodyH / 2 + 0.5 * s; g.add(body);
+    if (type === "skeleton") {
+      // costillas: 3 barras claras sobre el torso
+      for (let i = 0; i < 3; i++) {
+        const rib = box(0.5, 0.07, 0.38, M(0xe8e8e8));
+        rib.position.y = (0.75 + i * 0.22) * s; g.add(rib);
+      }
+    }
+    if (type === "brute") {
+      // hombreras pesadas
+      [-1, 1].forEach((q) => {
+        const pad = box(0.28, 0.18, 0.4, M(0x4a2020));
+        pad.position.set(q * 0.42 * s, (bodyH + 0.45) * s, 0); g.add(pad);
+      });
+    }
+    const head = box(0.5, 0.5, 0.5, M(T.c2)); head.position.y = bodyH + 0.5 * s + 0.25 * s; g.add(head);
+    if (type === "skeleton") {
+      // cuencas + nariz oscuras, dentadura
+      const dark = new THREE.MeshBasicMaterial({ color: 0x0a0a0a });
+      [-1, 1].forEach((q) => {
+        const e = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.15, 0.02), dark);
+        e.position.set(q * 0.12 * s, 0.06, 0.26 * s); head.add(e);
+      });
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.1, 0.02), dark);
+      nose.position.set(0, -0.04, 0.26 * s); head.add(nose);
+      const teeth = box(0.3, 0.09, 0.02, M(0xf5f5f5));
+      teeth.position.set(0, -0.16, 0.26 * s); head.add(teeth);
+    } else {
+      // ojos + boca (bruto: ceño + ojos con color variado + dentadura)
+      const eyeC = type === "brute" ? redEyeColor() : 0xffffff;
+      const eyeM = new THREE.MeshBasicMaterial({ color: eyeC });
+      [-1, 1].forEach((q) => {
+        const e = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.02), eyeM);
+        e.position.set(q * 0.12 * s, 0.05, 0.26 * s); head.add(e);
+      });
+      if (type === "brute") {
+        const brow = box(0.42, 0.09, 0.03, M(0x2a0d0d));
+        brow.position.set(0, 0.16, 0.26 * s); brow.rotation.z = 0; head.add(brow);
+        const teeth = box(0.34, 0.1, 0.02, M(0xf5f5f5));
+        teeth.position.set(0, -0.15, 0.26 * s); head.add(teeth);
+      } else {
+        const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 0.02), new THREE.MeshBasicMaterial({ color: 0x3a0d0d }));
+        mouth.position.set(0, -0.13, 0.26 * s); head.add(mouth);
+      }
+    }
+    // brazos con pivote en el hombro (balanceo al andar + sujetan armas)
+    const mkArm = (q) => {
+      const piv = new THREE.Group();
+      piv.position.set(q * 0.4 * s, (bodyH + 0.4) * s, 0);
+      const a = box(0.2, 0.9, 0.2, M(T.c1)); a.position.y = -0.4 * s;
+      piv.add(a); g.add(piv);
+      return { piv, handY: -0.85 * s };
+    };
+    const aL = mkArm(-1), aR = mkArm(1);
+    armL = aL.piv; armR = aR.piv;
+    // piernas con pivote en la cadera
+    const mkLeg = (q) => {
+      const piv = new THREE.Group();
+      piv.position.set(q * 0.15 * s, 0.5 * s, 0);
+      const l = box(0.22, 0.5, 0.22, M(type === "skeleton" ? 0xdddddd : T.c1)); l.position.y = -0.25 * s;
+      piv.add(l); g.add(piv);
+      return piv;
+    };
+    legL = mkLeg(-1); legR = mkLeg(1);
+    if (type === "zombie") {
+      // espada oxidada en la mano derecha
+      const sword = new THREE.Group();
+      const blade = box(0.09, 0.7, 0.05, M(0x9aa0a8)); blade.position.y = -0.5 * s;
+      const tip = box(0.09, 0.12, 0.05, M(0x9aa0a8)); tip.position.y = -0.9 * s; tip.rotation.z = Math.PI / 4;
+      const grip = box(0.07, 0.22, 0.07, M(0x5a3a1e)); grip.position.y = -0.1 * s;
+      const guard = box(0.2, 0.05, 0.08, M(0x6e5128)); guard.position.y = -0.2 * s;
+      sword.add(blade, tip, grip, guard);
+      sword.position.y = aR.handY; sword.rotation.x = Math.PI / 2;
+      armR.add(sword);
+    }
+    if (type === "skeleton") {
+      // arco en la mano izquierda: curva + cuerda
+      const bowM = M(0x6e5128);
+      const bow = new THREE.Group();
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(0.32 * s, 0.035 * s, 6, 10, Math.PI), bowM);
+      arc.rotation.z = -Math.PI / 2;
+      const str = box(0.02, 0.64, 0.02, M(0xe8e0d0));
+      bow.add(arc, str);
+      bow.position.set(0, aL.handY, 0.1 * s); bow.rotation.y = Math.PI / 2;
+      armL.add(bow);
+    }
+    if (type === "brute") {
+      // garrote con pinchos en la mano derecha
+      const club = new THREE.Group();
+      const handle = box(0.12, 0.9, 0.12, M(0x4a2f14)); handle.position.y = -0.5 * s;
+      const knob = box(0.3, 0.45, 0.3, M(0x333333)); knob.position.y = -1.05 * s;
+      const spike = box(0.34, 0.08, 0.1, M(0x888888)); spike.position.y = -1.0 * s;
+      club.add(handle, knob, spike);
+      club.position.y = aR.handY;
+      armR.add(club);
+    }
+  }
+  return { group: g, armL, armR, legL, legR, extras, mats };
+}
+function spawnMob(type, x, z) {
+  const T = MOBS[type] || PASSIVES[type];
+  if (!T) return;
+  const rig = buildMobModel(type, T);
+  const g = rig.group;
+  g.position.set(x, groundHeight(x, z, WORLD_H - 1), z);
+  scene.add(g);
+  // bebés pasivos: 35% salen crías (mitad de tamaño) que crecen en ~60 s
+  let baby = false, sc = T.scale || 1;
+  if (T.foe === false && Math.random() < 0.35) { baby = true; sc = sc * 0.5; }
+  g.scale.setScalar(sc);
+  zombies.push({ type, T, mesh: g, rig, hp: (baby ? 2 : T.hp + Math.floor(wave * 0.7)), fuse: 0, shootT: 1 + Math.random() * 2, leapT: Math.random() * 2, flash: 0, swing: 0, phase: Math.random() * 6, baby, grow: baby ? 60 : 0, baseScale: T.scale || 1 });
+}
+function waveComp(n) {
+  // composición por oleada: desbloqueo progresivo
+  const comp = [];
+  const add = (t, k) => { for (let i = 0; i < k; i++) comp.push(t); };
+  add("zombie", Math.min(3 + n, 14));
+  if (n >= MOBS.creeper.unlock) add("creeper", Math.min(1 + Math.floor(n / 2), 6));
+  if (n >= MOBS.spider.unlock) add("spider", Math.min(n - 1, 8));
+  if (n >= MOBS.skeleton.unlock) add("skeleton", Math.min(1 + Math.floor(n / 3), 5));
+  if (n >= MOBS.brute.unlock) add("brute", Math.min(Math.floor((n - 3) / 2), 4));
+  return comp;
+}
+function nextWave() {
+  wave++;
+  const comp = waveComp(wave);
+  const px = player.pos.x, pz = player.pos.z;
+  comp.forEach((t, i) => {
+    const a = (i / comp.length) * Math.PI * 2 + Math.random() * 0.4;
+    const r = 18 + Math.random() * 12;
+    spawnMob(t, px + Math.cos(a) * r, pz + Math.sin(a) * r);
+  });
+  toast(`🌊 Oleada ${wave} — ¡${comp.length} bichos!`);
+  S("block");
+  hud();
+}
+function waveClear() {
+  const bonus = 20 + wave * 5;
+  coins += bonus;
+  shopPhase = true; shopT = 60; nextWaveT = 0;
+  toast(`✅ ¡Oleada ${wave} superada! +${bonus} 🪙 — 🛒 tienda abierta 60 s (E)`);
+  hud();
+  openShop();
+}
+function hitMob() {
+  // clic en enemigo = golpe (daño según clase)
+  const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(player.pitch, player.yaw, 0, "YXZ"));
+  const o = new THREE.Vector3(player.pos.x, player.pos.y + player.eyeY(), player.pos.z);
+  let best = null, bd = 5.5;
+  for (const z of zombies) {
+    const c = z.mesh.position.clone(); c.y += 1;
+    const to = c.clone().sub(o);
+    const d = to.length();
+    if (d > bd) continue;
+    to.normalize();
+    if (to.dot(dir) > 0.95) { best = z; bd = d; }
+  }
+  if (!best) return false;
+  const club = clubTime > 0;
+  best.hp -= dmgMul * (club ? 3 : 1); // el garrote pega triple
+  best.flash = 0.12;
+  if (best.T.foe === false) best.fleeT = 3; // los pasivos huyen al primer golpe
+  if (club && best.mesh) {
+    // retroceso: el bicho sale volando un poco
+    const p = player.pos, mp = best.mesh.position;
+    const dx = mp.x - p.x, dz = mp.z - p.z, d = Math.hypot(dx, dz) || 1;
+    mp.x += (dx / d) * 1.4; mp.z += (dz / d) * 1.4; mp.y += 0.5;
+  }
+  swingT = 0.28; // el brazo golpea
+  S("hurt");
+  best.mesh.position.y += 0.12;
+  if (best.hp <= 0) killMob(best);
+  return true;
+}
+// El esqueleto suelta su arco (35%): recogible que da 60 s de flechas.
+let pickups = [];
+let bowTime = 0, clubTime = 0;
+let stepAcc = 0, wasNight = false, nightT = 0, passiveT = 10;
+// Pasivos de CRAFT para cazar con arco: vaca, cerdo, oveja (huyen, dan carne).
+const PASSIVES = {
+  cow: { icon: "🐄", name: "Vaca", hp: 4, speed: 1.6, dmg: 0, coins: 4, xp: 3, c1: 0x6b4a35, c2: 0x8a6a4a, scale: 1, ai: "graze", foe: false },
+  pig: { icon: "🐖", name: "Cerdo", hp: 3, speed: 2.0, dmg: 0, coins: 4, xp: 3, c1: 0xe8a0a0, c2: 0xf0b8b8, scale: 0.9, ai: "graze", foe: false },
+  sheep: { icon: "🐑", name: "Oveja", hp: 3, speed: 1.4, dmg: 0, coins: 5, xp: 4, c1: 0xdedede, c2: 0xffffff, scale: 1, ai: "graze", foe: false },
+};
+// Recogibles: arco del esqueleto, garrote del bruto, carne cruda/cocinada de pasivos.
+function dropPickup(kind, x, y, z) {
+  const g = new THREE.Group();
+  if (kind === "bow") {
+    const arc = new THREE.Mesh(
+      new THREE.TorusGeometry(0.4, 0.05, 6, 12, Math.PI),
+      new THREE.MeshBasicMaterial({ color: 0xffd94d })
+    );
+    arc.rotation.z = -Math.PI / 2;
+    const str = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.8, 0.03), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    g.add(arc, str);
+  } else if (kind === "club") {
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.8, 0.14), new THREE.MeshLambertMaterial({ color: 0x5a3a1e }));
+    const knob = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.4, 0.34), new THREE.MeshLambertMaterial({ color: 0x444444 }));
+    knob.position.y = 0.5;
+    g.add(handle, knob);
+  } else if (kind === "cooked") {
+    // carne COCINADA dorada: cura +14 al recoger
+    const meat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.3), new THREE.MeshLambertMaterial({ color: 0x8e5a1e }));
+    const shine = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.12), new THREE.MeshBasicMaterial({ color: 0xffd94d }));
+    shine.position.y = 0.11;
+    g.add(meat, shine);
+  } else {
+    // carne CRUDA rosada: al horno del menú para cocinarla (+14) o cómela tal cual (+6)
+    const meat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.3), new THREE.MeshLambertMaterial({ color: 0xd98880 }));
+    const bone = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0xf5f5f5 }));
+    bone.position.x = 0.3;
+    g.add(meat, bone);
+    if (kind !== "raw") kind = "raw";
+  }
+  g.position.set(x, y + 0.6, z);
+  scene.add(g);
+  pickups.push({ mesh: g, kind, t: Math.random() * 6 });
+  // como máximo 6 recogibles en el suelo
+  if (pickups.length > 6) { const p = pickups.shift(); scene.remove(p.mesh); }
+}
+function tickPickups(dt) {
+  for (let i = pickups.length - 1; i >= 0; i--) {
+    const p = pickups[i];
+    p.t += dt;
+    p.mesh.rotation.y += dt * 2;
+    p.mesh.position.y += Math.sin(p.t * 3) * dt * 0.3;
+    const d = Math.hypot(player.pos.x - p.mesh.position.x, (player.pos.y + 1 - p.mesh.position.y), player.pos.z - p.mesh.position.z);
+    if (d < 1.5) {
+      scene.remove(p.mesh); pickups.splice(i, 1);
+      if (p.kind === "bow") {
+        bowTime = 60;
+        toast("🏹 ¡Arco recogido! Clic = disparar (60 s) + tu espada sigue pegando");
+        S("pop");
+      } else if (p.kind === "club") {
+        clubTime = 45;
+        toast("🪨 ¡Garrote! Daño x3 + retroceso (45 s)");
+        S("pop"); updateViewItem();
+      } else if (p.kind === "cooked") {
+        hp = Math.min(maxHp, hp + 14);
+        toast("🍖 ¡Cocinada! +14 PV");
+        S("eat");
+        hud();
+      } else {
+        rawMeat++;
+        toast(`🍖 Carne cruda ×${rawMeat} — abre el horno (H) para cocinarla`);
+        S("eat");
+        renderOven();
+        hud();
+      }
+    }
+  }
+}
+function shootPlayerArrow() {
+  const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(player.pitch, player.yaw, 0, "YXZ"));
+  const from = new THREE.Vector3(player.pos.x, player.pos.y + player.eyeY() - 0.1, player.pos.z).addScaledVector(dir, 0.5);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0xffe9a3 }));
+  mesh.position.copy(from);
+  mesh.lookAt(from.clone().add(dir));
+  scene.add(mesh);
+  arrows.push({ mesh, vx: dir.x * 22, vy: dir.y * 22, vz: dir.z * 22, life: 2, foe: false, dmg: 3 * dmgMul });
+  S("shoot");
+}
+function killMob(z) {
+  scene.remove(z.mesh);
+  zombies.splice(zombies.indexOf(z), 1);
+  coins += z.T.coins + wave * 2; gainXp(z.T.xp);
+  S("pop");
+  if (z.type === "skeleton" && Math.random() < 0.35) {
+    dropPickup("bow", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+    toast("🏹 ¡El esqueleto soltó su arco!");
+  }
+  if (z.type === "brute" && Math.random() < 0.4) {
+    dropPickup("club", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+    toast("🪨 ¡El bruto soltó su garrote! (x3 daño + retroceso, 45 s)");
+  }
+  if (z.T.foe === false) {
+    dropPickup("raw", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+  }
+  hud();
+  if (zombies.length === 0 && spawnPoint.planet && !shopPhase) {
+    setTimeout(() => { if (running && !paused && spawnPoint.planet && zombies.length === 0 && !shopPhase && !dead) waveClear(); }, 2000);
+  }
+}
+function gainXp(n) {
+  xp += n;
+  const need = level * 100;
+  if (xp >= need) {
+    xp -= need; level++;
+    maxHp += 2; hp = maxHp; dmgMul += 0.1;
+    toast(`⬆ ¡Nivel ${level}! +2 PV máx, +daño, curado total`);
+    S("levelup");
+  } else S("xp");
+  hud();
+}
+function explode(z) {
+  const m = z.mesh.position;
+  scene.remove(z.mesh);
+  zombies.splice(zombies.indexOf(z), 1);
+  // destrozo en el terreno (nunca bedrock)
+  const R = 2;
+  for (let x = Math.floor(m.x) - R; x <= Math.floor(m.x) + R; x++)
+    for (let y = Math.floor(m.y) - R; y <= Math.floor(m.y) + R; y++)
+      for (let zz = Math.floor(m.z) - R; zz <= Math.floor(m.z) + R; zz++) {
+        if (Math.hypot(x - m.x, y - m.y, zz - m.z) > R + 0.5) continue;
+        if (world.getBlock(x, y, zz) === B.BEDROCK) continue;
+        if (Math.random() < 0.75) world.setBlock(x, y, zz, B.AIR);
+      }
+  queueRemeshAround(m.x, m.z);
+  S("boom");
+  const d = Math.hypot(player.pos.x - m.x, (player.pos.y + 1 - m.y), player.pos.z - m.z);
+  if (d < 5) hurtPlayer(z.T.dmg * (1 - d / 6) + 1);
+  toast("💥 ¡Creeper!");
+  if (zombies.length === 0 && spawnPoint.planet && !shopPhase) {
+    setTimeout(() => { if (running && !paused && spawnPoint.planet && zombies.length === 0 && !shopPhase && !dead) waveClear(); }, 2000);
+  }
+}
+function shootArrow(z) {
+  const from = z.mesh.position.clone(); from.y += 1.4;
+  const dir = new THREE.Vector3(player.pos.x - from.x, (player.pos.y + 1.2) - from.y, player.pos.z - from.z).normalize();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0xffe9a3 }));
+  mesh.position.copy(from);
+  mesh.lookAt(from.clone().add(dir));
+  scene.add(mesh);
+  arrows.push({ mesh, vx: dir.x * 14, vy: dir.y * 14, vz: dir.z * 14, life: 3, foe: true, dmg: 2 + wave * 0.3 });
+  S("shoot");
+}
+function tickArrows(dt) {
+  for (let i = arrows.length - 1; i >= 0; i--) {
+    const a = arrows[i];
+    a.life -= dt;
+    if (a.vy === undefined) { a.vy = 0; }
+    a.vy -= 6 * dt;
+    a.mesh.position.x += a.vx * dt; a.mesh.position.y += a.vy * dt; a.mesh.position.z += a.vz * dt;
+    const bp = a.mesh.position;
+    const hitBlock = world.getBlock(Math.floor(bp.x), Math.floor(bp.y), Math.floor(bp.z)) !== B.AIR;
+    if (!a.foe) {
+      // flecha del jugador: busca bicho
+      let hit = null;
+      for (const z of zombies) {
+        const mp = z.mesh.position;
+        if (Math.hypot(mp.x - bp.x, (mp.y + 1) - bp.y, mp.z - bp.z) < 1.1) { hit = z; break; }
+      }
+      if (hit) {
+        hit.hp -= a.dmg; hit.flash = 0.12;
+        S("hurt");
+        if (hit.hp <= 0) killMob(hit);
+        scene.remove(a.mesh); arrows.splice(i, 1); continue;
+      }
+    } else {
+      const d = Math.hypot(player.pos.x - bp.x, (player.pos.y + 1 - bp.y), player.pos.z - bp.z);
+      if (d < 1) { hurtPlayer(a.dmg); S("hurt"); scene.remove(a.mesh); arrows.splice(i, 1); continue; }
+    }
+    if (hitBlock || a.life <= 0 || bp.y < 0) { scene.remove(a.mesh); arrows.splice(i, 1); }
+  }
+}
+function hurtPlayer(n) {
+  if (dead || !running) return;
+  // dentro del refugio aguantas el doble (60% menos de daño)
+  if (insideShelter()) n *= 0.4;
+  hp -= n;
+  hud();
+  if (hp <= 0 && !dead) die();
+}
+function tickMobs(dt) {
+  if (paused || dead || !running) return;
+  // la otra mitad de la horda aporrea la tienda (solo arena ZS)
+  if (spawnPoint.planet) shopTick(dt);
+  const px = player.pos.x, pz = player.pos.z;
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    const z = zombies[i];
+    const m = z.mesh.position;
+    const dx = px - m.x, dz = pz - m.z;
+    const d = Math.hypot(dx, dz);
+    // destello rojo al recibir golpe
+    if (z.flash > 0) {
+      z.flash -= dt;
+      for (const mt of z.rig.mats) mt.emissive.setHex(0x771111);
+      if (z.flash <= 0) for (const mt of z.rig.mats) mt.emissive.setHex(0x000000);
+    }
+    if (z.swing > 0) z.swing -= dt;
+    // animación: balanceo de brazos/piernas al moverse (fase por velocidad)
+    z.phase += dt * (2 + Math.min(d, 12) * 0.55);
+    animateRig(z);
+    if (z.T.ai === "explode") {
+      if (d < 7) {
+        if (d > 0.01) { const sp = z.T.speed * dt; m.x += (dx / d) * sp; m.z += (dz / d) * sp; snapMob(z); }
+        if (d < 2.2) {
+          if (!z.fusing) { z.fusing = true; S("fuse"); }
+          z.fuse += dt;
+          z.mesh.scale.setScalar(z.T.scale * (1 + Math.sin(z.fuse * 30) * 0.08 + z.fuse * 0.15));
+          if (z.fuse > 0.8) { explode(z); continue; }
+        } else z.fuse = 0;
+        z.mesh.rotation.y = Math.atan2(dx, dz);
+        continue;
+      }
+      z.fuse = 0;
+    }
+    if (z.T.ai === "shooter") {
+      z.shootT -= dt;
+      if (d > 13) { if (d > 0.01) { const sp = z.T.speed * dt; m.x += (dx / d) * sp; m.z += (dz / d) * sp; snapMob(z); } }
+      else if (d < 7) { if (d > 0.01) { const sp = z.T.speed * 0.7 * dt; m.x -= (dx / d) * sp; m.z -= (dz / d) * sp; snapMob(z); } }
+      else { // strafe lateral
+        const sp = z.T.speed * 0.6 * dt;
+        m.x += (-dz / d) * sp; m.z += (dx / d) * sp; snapMob(z);
+      }
+      if (z.shootT <= 0 && d < 16) { z.shootT = 2.5; shootArrow(z); }
+      z.mesh.rotation.y = Math.atan2(dx, dz);
+      meleeHit(z, d, dt);
+      continue;
+    }
+    if (z.T.ai === "leap") {
+      z.leapT -= dt;
+      if (d > 0.01) { const sp = z.T.speed * dt; m.x += (dx / d) * sp; m.z += (dz / d) * sp; snapMob(z); }
+      if (z.leapT <= 0 && d < 8 && d > 2) {
+        z.leapT = 2 + Math.random();
+        m.y += 1.6; // salto de araña
+      }
+      z.mesh.rotation.y = Math.atan2(dx, dz);
+      meleeHit(z, d, dt);
+      continue;
+    }
+    // graze (vaca, cerdo, oveja): pasea y huye si le pegan; las crías crecen
+    if (z.T.ai === "graze") {
+      if (z.grow > 0) {
+        z.grow -= dt;
+        const k = 1 - Math.max(0, z.grow) / 60; // 0 -> 1
+        z.mesh.scale.setScalar(z.baseScale * (0.5 + 0.5 * k));
+        if (z.grow <= 0) { z.baby = false; z.hp = z.T.hp; }
+      }
+      z.leapT -= dt; // reutilizado como temporizador de cambio de rumbo
+      if (z.leapT <= 0) {
+        z.leapT = 3 + Math.random() * 4;
+        z.wander = Math.random() * Math.PI * 2;
+      }
+      let dirx = Math.sin(z.wander || 0), dirz = Math.cos(z.wander || 0), sp = z.T.speed * 0.4;
+      const pd = Math.hypot(px - m.x, pz - m.z);
+      if (z.fleeT > 0) {
+        // ¡huye del jugador!
+        z.fleeT -= dt;
+        dirx = (m.x - px) / (pd || 1); dirz = (m.z - pz) / (pd || 1);
+        sp = z.T.speed;
+      } else if (pd < 4) { dirx = (m.x - px) / (pd || 1); dirz = (m.z - pz) / (pd || 1); sp = z.T.speed * 0.7; }
+      m.x += dirx * sp * dt; m.z += dirz * sp * dt;
+      snapMob(z);
+      z.mesh.rotation.y = Math.atan2(dirx, dirz);
+      continue;
+    }
+    // chase (zombi, bruto)
+    if (d > 0.01) {
+      const sp = Math.min(z.T.speed + wave * 0.12, 5) * dt;
+      m.x += (dx / d) * sp; m.z += (dz / d) * sp;
+      snapMob(z);
+      z.mesh.rotation.y = Math.atan2(dx, dz);
+    }
+    meleeHit(z, d, dt);
+  }
+  tickArrows(dt);
+}
+function snapMob(z) {
+  const m = z.mesh.position;
+  let g = -1;
+  const gy = Math.floor(m.y);
+  for (let y = gy + 2; y > gy - 10 && y > 0; y--) {
+    if (isSolid(world.getBlock(Math.floor(m.x), y, Math.floor(m.z)))) { g = y + 1; break; }
+  }
+  m.y = g === -1 ? Math.max(0, m.y - 20 * 0.016) : g;
+}
+// Balancea brazos/piernas/patas con la fase de marcha; el creeper a punto de
+// explotar se hincha en blanco en vez de balancearse.
+function animateRig(z) {
+  const r = z.rig, ph = z.phase;
+  const w = Math.sin(ph) * 0.65, w2 = Math.sin(ph + Math.PI) * 0.65;
+  if (z.swing > 0) {
+    // ¡tajo! brazo del arma arriba y golpe seco hacia abajo
+    const k = z.swing / 0.4;
+    if (r.armR) r.armR.rotation.x = -2.4 + (1 - k) * 2.6;
+    if (r.armL) r.armL.rotation.x = w * 0.3;
+  } else {
+    if (r.armL) r.armL.rotation.x = z.T.ai === "shooter" ? -1.2 : w; // arquero: arco siempre en alto
+    if (r.armR) r.armR.rotation.x = z.T.ai === "shooter" ? w * 0.3 : w2;
+  }
+  if (r.legL) r.legL.rotation.x = w2 * 0.8;
+  if (r.legR) r.legR.rotation.x = w * 0.8;
+  for (const e of r.extras) e.piv.rotation.y = Math.sin(ph * 1.7 + e.ph) * 0.45; // patas de araña/creeper
+  if (z.fuse > 0) for (const mt of r.mats) mt.emissive.setHex(0x888888);
+}
+function shopTick(dt) {
+  if (shopPhase || zombies.length === 0) return;
+  // aporreo a la tienda cada 4 s mientras haya oleada
+  shopTick._t = (shopTick._t || 0) + dt;
+  if (shopTick._t > 4) {
+    shopTick._t = 0;
+    shopHp -= 2 + wave;
+    if (shopHp <= 0) { shopHp = 0; hud(); shopDestroyed(); return; }
+    hud();
+  }
+}
+function shopDestroyed() {
+  dead = true;
+  show($("death"), true);
+  if ($("deathMsg")) $("deathMsg").textContent = `💎 La tienda cayó en la oleada ${wave} — FIN DEL JUEGO (${coins} monedas)`;
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+}
+function die() {
+  dead = true;
+  show($("death"), true);
+  if ($("deathMsg")) $("deathMsg").textContent = `Caíste en la oleada ${wave} con ${coins} monedas`;
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+}
+function respawn() {
+  player.pos.set(spawnPoint.x, spawnPoint.y + 1, spawnPoint.z);
+  hp = maxHp; dead = false;
+  show($("death"), false);
+  if (!paused) lockPointer();
+}
+// ---------- tienda ----------
+const SHOP = [
+  { id: "curar", cat: "equipo", icon: "❤", name: "Curar +10 PV", base: 30, run: () => { hp = Math.min(maxHp, hp + 10); } },
+  { id: "vidamax", cat: "equipo", icon: "❤", name: "Vida máx +5", base: 100, scale: 1.6, run: () => { maxHp += 5; hp += 5; } },
+  { id: "dano", cat: "equipo", icon: "🗡", name: "Daño +25%", base: 150, scale: 1.7, run: () => { dmgMul += 0.25; } },
+  { id: "botas", cat: "equipo", icon: "🥾", name: "Velocidad +10%", base: 120, scale: 1.8, max: 3, run: () => { player.walkSpeed *= 1.1; player.sprintSpeed *= 1.1; } },
+  { id: "bloques", cat: "bloques", icon: "🧱", name: "Bloques fort ×32", base: 50, run: () => { inv[B.COBBLE] = (inv[B.COBBLE] || 0) + 32; } },
+  { id: "reparar", cat: "tienda", icon: "🏠", name: "Reparar tienda +25", base: 80, scale: 1.4, run: () => { shopHp = Math.min(shopMax, shopHp + 25); } },
+  { id: "muralla", cat: "tienda", icon: "💎", name: "Tienda PV máx +25", base: 200, scale: 1.6, run: () => { shopMax += 25; shopHp += 25; } },
+  { id: "refugio", cat: "bloques", icon: "🏠", name: "Refugio listo (construir aquí)", base: 150, run: () => { const s = buildShelterAt(Math.round(player.pos.x) + 6, Math.round(player.pos.z) + 6); if (s) { shelterPos = s; toast("🏠 ¡Refugio construido! Entra para curarte y cubrirte"); pointToShelter(); } } },
+];
+const shopBought = {};
+function shopCost(it) {
+  const n = shopBought[it.id] || 0;
+  return price(Math.round(it.base * Math.pow(it.scale || 1, n)));
+}
+function openShop() {
+  if (!running || !spawnPoint.planet || dead) return;
+  hideAllModals();
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+  show($("svShopPanel"), true);
+  renderShop();
+}
+function closeShop() {
+  show($("svShopPanel"), false);
+  if (!dead && running && !paused) lockPointer();
+  if (shopPhase && zombies.length === 0 && !dead) {
+    // la próxima oleada cae 5 s después de cerrar
+    shopPhase = false; nextWaveT = 5;
+    toast("🌊 La próxima oleada llega en 5 s… ¡prepárate!");
+  }
+}
+function renderShop() {
+  const rows = $("svShopRows"); if (!rows) return;
+  rows.innerHTML = "";
+  const title = $("svShopTitle");
+  if (title) title.textContent = `🛒 Tienda — 🪙 ${coins} monedas`;
+  const cats = $("svShopCats");
+  if (cats) {
+    cats.innerHTML = "";
+    for (const [id, label] of [["todo", "Todo"], ["equipo", "⚔ Equipo"], ["bloques", "🧱 Bloques"], ["tienda", "🏠 Tienda"]]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.style.cssText = "margin:2px;padding:6px 10px;border-radius:8px;cursor:pointer;" + (shopCat === id ? "background:#ffd94d;" : "");
+      b.addEventListener("click", () => { shopCat = id; renderShop(); });
+      cats.appendChild(b);
+    }
+  }
+  if (shopTab === "sell") {
+    const entries = Object.entries(inv).filter(([, n]) => n > 0).slice(0, 24);
+    if (!entries.length) rows.innerHTML = `<p style="color:#999">Vacío — rompe bloques para vender botín.</p>`;
+    for (const [id, n] of entries) {
+      const r = document.createElement("div");
+      r.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:space-between;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:6px 10px;margin:4px 0;color:#fff";
+      const val = 2 + Math.floor(Number(id) / 10);
+      r.innerHTML = `<span>${BLOCK_NAMES[id] || ("Bloque " + id)} ×${n} <small style="color:#ffd94d">+${val} 🪙/u</small></span>`;
+      const b = document.createElement("button");
+      b.textContent = `Vender todo (+${val * n})`;
+      b.addEventListener("click", () => { coins += val * n; inv[id] = 0; hud(); renderShop(); });
+      r.appendChild(b); rows.appendChild(r);
+    }
+    return;
+  }
+  for (const it of SHOP) {
+    if (shopCat !== "todo" && it.cat !== shopCat) continue;
+    const n = shopBought[it.id] || 0;
+    if (it.max && n >= it.max) continue;
+    const c = shopCost(it);
+    const r = document.createElement("div");
+    r.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:space-between;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:6px 10px;margin:4px 0;color:#fff";
+    r.innerHTML = `<span>${it.icon} <b>${it.name}</b> <small style="color:#ffd94d">${c} 🪙${n ? ` · nv.${n}` : ""}</small></span>`;
+    const b = document.createElement("button");
+    b.textContent = coins >= c ? "Comprar" : `${c} 🪙`;
+    b.disabled = coins < c;
+    b.addEventListener("click", () => {
+      const cc = shopCost(it);
+      if (coins < cc) return;
+      coins -= cc; shopBought[it.id] = (shopBought[it.id] || 0) + 1;
+      it.run(); hud(); renderShop(); S("click");
+    });
+    r.appendChild(b); rows.appendChild(r);
+  }
+  const foot = $("svShopFoot");
+  if (foot) foot.innerHTML = `🪙 ${coins} monedas · 🏠 tienda ${Math.ceil(shopHp)}/${shopMax} PV · ❤ tú ${Math.ceil(hp)}/${maxHp} PV — ✕ / E / Esc para volver`;
+}
+// ---------- HORNO del menú (cocinar carne) ----------
+// Carne cruda de caza -> cocinada (+14 PV). El horno es un panel del menú (H).
+function ensureOvenPanel() {
+  if ($("zsOvenPanel")) return;
+  const d = document.createElement("div");
+  d.id = "zsOvenPanel";
+  d.hidden = true;
+  d.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:80;background:rgba(20,12,6,.95);border:2px solid #ff9b2e;border-radius:12px;padding:14px 16px;color:#fff;min-width:280px;max-width:92vw;text-align:center;font-family:inherit";
+  d.innerHTML = `<b style="font-size:17px">🔥 Horno</b><div id="zsOvenInfo" style="margin:8px 0;font-size:15px"></div>
+    <div id="zsOvenBar" style="height:10px;background:#111;border:1px solid #666;border-radius:5px;overflow:hidden;margin:6px 0"><i id="zsOvenFill" style="display:block;height:100%;width:0;background:linear-gradient(#fff,#ff9b2e)"></i></div>
+    <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px">
+    <button id="zsCookBtn" style="background:#3a2410;color:#ffd94d;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🍖 Cocinar 1</button>
+    <button id="zsEatRawBtn" style="background:#3a2410;color:#ffb46b;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">😋 Cruda +6</button>
+    <button id="zsEatCookedBtn" style="background:#3a2410;color:#ffd94d;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🍽 Cocinada +14</button>
+    <button id="zsOvenXBtn" style="background:#3a2410;color:#fff;border:2px solid #888;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">✕</button></div>
+    <div style="font-size:12px;color:#ffb46b;margin-top:6px">H = abrir/cerrar · cocinar tarda 3 s por carne</div>`;
+  document.body.appendChild(d);
+  on($("zsCookBtn"), "click", startCooking);
+  on($("zsEatRawBtn"), "click", eatRaw);
+  on($("zsEatCookedBtn"), "click", eatCooked);
+  on($("zsOvenXBtn"), "click", closeOven);
+}
+function renderOven() {
+  ensureOvenPanel();
+  const el = $("zsOvenInfo");
+  if (el) el.textContent = `🥩 Cruda ×${rawMeat} · 🍖 Cocinada ×${cookedMeat}${cooking ? " · 🔥 cocinando…" : ""}`;
+  const f = $("zsOvenFill");
+  if (f) f.style.width = cooking ? Math.round((1 - cookT / 3) * 100) + "%" : (rawMeat > 0 ? "0%" : "0%");
+}
+function openOven() {
+  if (!running || dead) return;
+  ensureOvenPanel();
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+  show($("zsOvenPanel"), true);
+  renderOven();
+}
+function closeOven() {
+  show($("zsOvenPanel"), false);
+  if (!dead && running && !paused) lockPointer();
+}
+function startCooking() {
+  if (cooking || rawMeat <= 0) { toast(rawMeat <= 0 ? "🥩 Sin carne cruda: caza vacas/cerdos/ovejas" : "🔥 Ya se está cocinando…"); return; }
+  cooking = true; cookT = 3;
+  S("click"); renderOven();
+}
+function eatRaw() {
+  if (rawMeat <= 0) { toast("🥩 No tienes carne cruda"); return; }
+  rawMeat--; hp = Math.min(maxHp, hp + 6);
+  S("eat"); toast("😋 +6 PV (cruda — cocínala para +14)"); renderOven(); hud();
+}
+function eatCooked() {
+  if (cookedMeat <= 0) { toast("🍖 Cocina carne primero (botón Cocinar)"); return; }
+  cookedMeat--; hp = Math.min(maxHp, hp + 14);
+  S("eat"); toast("🍖 ¡Qué rica! +14 PV"); renderOven(); hud();
+}
+function tickOven(dt) {
+  if (!cooking) return;
+  cookT -= dt;
+  const f = $("zsOvenFill");
+  if (f) f.style.width = Math.round((1 - Math.max(0, cookT) / 3) * 100) + "%";
+  if (cookT <= 0) {
+    cooking = false; rawMeat = Math.max(0, rawMeat - 1); cookedMeat++;
+    S("pop"); toast("🔥 ¡Carne lista! 🍖 +1 cocinada (cómela en el horno)");
+    renderOven();
+  }
+}
+// ---------- REFUGIO: buscar uno + construir el tuyo ----------
+// Responde a "¿puedo construir un refugio o buscar uno?": SÍ a las dos.
+// 1) BUSCAR: cada arena ZS trae una cabaña-refugio con baliza (la ves de lejos).
+// 2) CONSTRUIR: con bloques (clic der.) o comprando el kit "Refugio listo" en la tienda.
+function buildShelterAt(cx, cz) {
+  if (!world) return null;
+  const gy = groundHeight(cx, cz, WORLD_H - 1);
+  const fy = gy; // suelo de la cabaña
+  const W = 7, D = 5, H = 3;
+  const x0 = Math.round(cx - W / 2), z0 = Math.round(cz - D / 2);
+  // suelo de tablones
+  for (let x = x0; x < x0 + W; x++) for (let z = z0; z < z0 + D; z++) {
+    const g = groundHeight(x, z, WORLD_H - 1);
+    world.setBlock(x, g, z, B.PLANKS);
+    for (let y = g + 1; y < g + 4; y++) world.setBlock(x, y, z, B.AIR);
+  }
+  // paredes de cobble con hueco de puerta al sur
+  for (let x = x0; x < x0 + W; x++) for (let z = z0; z < z0 + D; z++) {
+    const edge = x === x0 || x === x0 + W - 1 || z === z0 || z === z0 + D - 1;
+    if (!edge) continue;
+    const isDoor = z === z0 + D - 1 && (x === x0 + 3 || x === x0 + 4 - 1);
+    for (let h = 1; h <= H; h++) {
+      if (isDoor && h <= 2) continue;
+      world.setBlock(x, fy + h, z, (h === H && (x + z) % 2 === 0) ? B.LOG : B.COBBLE);
+    }
+  }
+  // techo de tablones + antorchas dentro + baliza para verlo de lejos
+  for (let x = x0; x < x0 + W; x++) for (let z = z0; z < z0 + D; z++) world.setBlock(x, fy + H + 1, z, B.PLANKS);
+  world.setBlock(x0 + 1, fy + 2, z0 + 1, B.TORCH);
+  world.setBlock(x0 + W - 2, fy + 2, z0 + 1, B.TORCH);
+  // baliza: columna de cristal + antorcha arriba en la esquina
+  for (let h = 1; h <= 9; h++) world.setBlock(x0 + W - 1, fy + H + 1 + h, z0, h >= 9 ? B.TORCH : B.GLASS);
+  queueRemeshAround(cx, cz);
+  queueRemeshAround(x0, z0); queueRemeshAround(x0 + W, z0 + D);
+  return { x: x0 + W / 2, y: fy + 1, z: z0 + D / 2 };
+}
+function insideShelter() {
+  if (!shelterPos || !player) return false;
+  return Math.hypot(player.pos.x - shelterPos.x, player.pos.z - shelterPos.z) < 5;
+}
+function shelterDist() {
+  if (!shelterPos || !player) return -1;
+  return Math.round(Math.hypot(player.pos.x - shelterPos.x, player.pos.z - shelterPos.z));
+}
+function pointToShelter() {
+  if (!shelterPos) { toast("🏠 Aún no hay refugio en este modo"); return; }
+  const dx = shelterPos.x - player.pos.x, dz = shelterPos.z - player.pos.z;
+  const d = Math.round(Math.hypot(dx, dz));
+  const dir = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? "➡ este" : "⬅ oeste") : (dz > 0 ? "⬇ sur" : "⬆ norte");
+  toast(`🏠 Refugio a ${d} bloques al ${dir} — busca la baliza de cristal 🔦`);
+  S("click");
+}
+// ---------- HUELLAS al correr ----------
+// Nubecillas de polvo tras tus pies al moverte (más al esprintar).
+function spawnFootstep() {
+  if (!scene || !player) return;
+  if (particles.length > 40) { const old = particles.shift(); scene.remove(old.mesh); old.mesh.geometry.dispose(); }
+  const c = player.inWater ? 0xbfe9ff : 0xcbb58a;
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.06, 0.3),
+    new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.55 })
+  );
+  m.position.set(player.pos.x + (Math.random() - 0.5) * 0.4, player.pos.y + 0.08, player.pos.z + (Math.random() - 0.5) * 0.4);
+  m.rotation.y = player.yaw + (Math.random() - 0.5) * 0.6;
+  scene.add(m);
+  particles.push({ mesh: m, life: 0.9 });
+}
+function tickParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    p.mesh.position.y += dt * 0.35;
+    p.mesh.material.opacity = Math.max(0, p.life * 0.6);
+    if (p.life <= 0) { scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); particles.splice(i, 1); }
+  }
+}
+// ---------- HUD ----------
+function hud() {
+  if ($("beltGold")) { $("beltGold").textContent = "🪙 " + coins; $("beltGold").hidden = false; }
+  const el = $("dHp"); if (el) el.textContent = "❤ " + Math.ceil(hp);
+  if ($("dCoins")) $("dCoins").textContent = "£" + coins;
+  if ($("dLvlNum")) $("dLvlNum").textContent = String(level);
+  if ($("dLeft")) $("dLeft").textContent = String(zombies.length);
+  if ($("dWaveN")) $("dWaveN").textContent = "OLEADA " + Math.max(1, wave);
+  if ($("svBarText")) $("svBarText").textContent = `⚔ Oleada ${Math.max(1, wave)} · 💀 ${zombies.length} · 🪙 ${coins} · Nv.${level}`;
+  const f = $("svShopHpFill");
+  if (f) f.style.width = Math.max(0, (shopHp / shopMax) * 100) + "%";
+  const pf = $("svShopPanelHp");
+  if (pf) {
+    pf.hidden = false;
+    const pl = $("svShopPanelHpLabel"); if (pl) pl.textContent = `🛒 PV TIENDA ${Math.ceil(shopHp)}/${shopMax}`;
+    const pff = $("svShopPanelHpFill"); if (pff) pff.style.width = Math.max(0, (shopHp / shopMax) * 100) + "%";
+  }
+}
+
+// ---------- bucle ----------
+let lastT = 0, lastChunk = "";
+function tick(t) {
+  requestAnimationFrame(tick);
+  if (!renderer || !running || paused) return;
+  const dt = Math.min(0.05, (t - lastT) / 1000 || 0.016);
+  lastT = t;
+  input.forward = !!keys.KeyW || !!keys.ArrowUp || !!input._tF;
+  input.back = !!keys.KeyS || !!keys.ArrowDown || !!input._tB;
+  input.left = !!keys.KeyA || !!keys.ArrowLeft || !!input._tL;
+  input.right = !!keys.KeyD || !!keys.ArrowRight || !!input._tR;
+  input.sprint = keys.ControlLeft || keys.ControlRight;  if (spawnPoint.planet && player) {
+    const dx = player.pos.x - PLANET_C.x, dy = player.pos.y - PLANET_C.y, dz = player.pos.z - PLANET_C.z;
+    const l = Math.hypot(dx, dy, dz) || 1;
+    player.planetUp = { x: dx / l, y: dy / l, z: dz / l };
+  }
+  // curación del médico
+  if (regenHp && !dead && hp < maxHp) { hp = Math.min(maxHp, hp + regenHp * dt); hud._t = (hud._t || 0) + dt; if (hud._t > 1) { hud._t = 0; hud(); } }
+  // temporizadores de ZS: tienda abierta y cuenta atrás de oleada
+  if (spawnPoint.planet && !dead) {
+    runTime += dt;
+    if (shopPhase) {
+      shopT -= dt;
+      if ($("svTimer")) $("svTimer").textContent = "🛒 " + Math.ceil(Math.max(0, shopT)) + "s";
+      if (shopT <= 0) { shopPhase = false; nextWaveT = 5; closeShop(); }
+    } else if (nextWaveT > 0 && zombies.length === 0) {
+      nextWaveT -= dt;
+      if ($("svTimer")) $("svTimer").textContent = "🌊 " + Math.ceil(Math.max(0, nextWaveT)) + "s";
+      if (nextWaveT <= 0) { nextWaveT = 0; nextWave(); }
+    } else if (!shopPhase && zombies.length > 0) {
+      const mm = Math.floor(runTime / 60), ss = Math.floor(runTime % 60);
+      if ($("svTimer")) $("svTimer").textContent = `Oleada ${wave} · ${mm}:${String(ss).padStart(2, "0")}`;
+    }
+  }
+  player.update(dt, input);
+  if (player.pos.y < -30) { if (Math.abs(hp) > 0 && !dead) die(); }
+  // día / noche simple
+  if (dayCycle) {
+    dayTime = (dayTime + dt / 240) % 1;
+    const ang = dayTime * Math.PI * 2;
+    const s = scene.userData.sun;
+    s.position.set(Math.cos(ang) * 80, Math.sin(ang) * 100 + 20, 30);
+    const night = Math.sin(ang) < -0.15;
+    scene.background.setHex(night ? 0x05070f : 0x87b5e5);
+    scene.fog.color.copy(scene.background);
+    s.intensity = night ? 0.25 : 1.1;
+    scene.userData.hemi.intensity = night ? 0.35 : 0.95;
+  }
+  // cámara
+  const eyeY = player.pos.y + player.eyeY();
+  camera.position.set(player.pos.x, eyeY, player.pos.z);
+  camera.rotation.set(0, 0, 0);
+  camera.rotation.order = "YXZ";
+  camera.rotation.y = player.yaw; camera.rotation.x = player.pitch;
+  const moving = input.forward || input.back || input.left || input.right;
+  tickViewmodel(dt, moving);
+  // huellas: polvillo tras los pies al correr (más seguido al esprintar)
+  if (player && player.onGround && moving && !player.fly) {
+    footAcc += dt * (input.sprint ? 9 : 5);
+    if (footAcc > 1.6) { footAcc = 0; spawnFootstep(); }
+  }
+  tickParticles(dt);
+  tickOven(dt);
+  // remesh al cambiar de chunk
+  const ck = Math.floor(player.pos.x / CHUNK) + "," + Math.floor(player.pos.z / CHUNK);
+  if (ck !== lastChunk) {
+    lastChunk = ck;
+    const [pcx, pcz] = ck.split(",").map(Number);
+    for (let dx = -renderR; dx <= renderR; dx++) for (let dz = -renderR; dz <= renderR; dz++) {
+      if (!chunkMeshes.has(pcx + dx + "," + (pcz + dz))) remeshChunk(pcx + dx, pcz + dz);
+    }
+    // descarga lejos
+    for (const k of [...chunkMeshes.keys()]) {
+      const [cx, cz] = k.split(",").map(Number);
+      if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) > renderR + 1) {
+        const m = chunkMeshes.get(k);
+        chunkGroup.remove(m); m.geometry.dispose(); chunkMeshes.delete(k);
+      }
+    }
+  } else if (world.dirtyChunks.size) {
+    for (const k of [...world.dirtyChunks]) {
+      const [cx, cz] = k.split(",").map(Number);
+      if (Math.abs(cx * CHUNK - player.pos.x) < (renderR + 1) * CHUNK && Math.abs(cz * CHUNK - player.pos.z) < (renderR + 1) * CHUNK) remeshChunk(cx, cz);
+    }
+    world.dirtyChunks.clear();
+  }
+  tickMobs(dt);
+  tickPickups(dt);
+  // refugio: dentro te curas (+1 PV/s) y el HUD te dice la distancia
+  if (spawnPoint.planet && !dead && insideShelter() && hp < maxHp) {
+    hp = Math.min(maxHp, hp + dt * 1);
+    hud._t = (hud._t || 0) + dt; if (hud._t > 1) { hud._t = 0; hud(); }
+  }
+  if (spawnPoint.planet && !bowTime) {
+    const d = shelterDist();
+    const bt = $("svBarText");
+    if (bt && d >= 0) bt.textContent = `⚔ Oleada ${Math.max(1, wave)} · 💀 ${zombies.length} · 🪙 ${coins} · Nv.${level} · 🏠 ${d}m`;
+  }
+  // temporizador del arco recogido
+  if (bowTime > 0 && !dead) {
+    bowTime -= dt;
+    if (bowTime <= 0) { bowTime = 0; toast("🏹 Se acabaron las flechas — tu espada sigue lista"); }
+    const bt = $("svBarText");
+    if (bt && spawnPoint.planet) {
+      const d = shelterDist();
+      bt.textContent = `⚔ Oleada ${Math.max(1, wave)} · 💀 ${zombies.length} · 🪙 ${coins} · Nv.${level} · 🏹 ${Math.ceil(bowTime)}s${d >= 0 ? ` · 🏠 ${d}m` : ""}`;
+    }
+  }
+  if (clubTime > 0 && !dead) {
+    clubTime -= dt;
+    if (clubTime <= 0) { clubTime = 0; toast("🪨 El garrote se rompió"); updateViewItem(); }
+  }
+  // cinturón de arma: arco/garrote activos (todos los modos)
+  const bm = $("beltMag");
+  if (bm) {
+    const txt = clubTime > 0 ? `🪨 ${Math.ceil(clubTime)}s` : bowTime > 0 ? `🏹 ${Math.ceil(bowTime)}s` : (!spawnPoint.planet ? "🏹 ∞" : "");
+    bm.textContent = txt; bm.style.display = txt ? "block" : "none";
+  }
+  // pasos al andar + grillos de noche
+  if (player && player.onGround && (input.forward || input.back || input.left || input.right) && !player.fly) {
+    stepAcc = (stepAcc || 0) + dt * 6.5;
+    if (stepAcc > 2.4) { stepAcc = 0; S("step", player.inWater); }
+  }
+  if (dayCycle) {
+    const night = Math.sin(dayTime * Math.PI * 2) < -0.15;
+    if (night && !wasNight) S("night");
+    wasNight = night;
+    nightT = (nightT || 0) + dt;
+    if (night && nightT > 9) { nightT = 0; S("night"); }
+  }
+  // pasivos de CRAFT: aparecen solos hasta 5
+  if (!spawnPoint.planet) {
+    passiveT = (passiveT || 0) + dt;
+    const nPas = zombies.filter((z) => z.T.foe === false).length;
+    if (passiveT > 15 && nPas < 5) {
+      passiveT = 0;
+      const pk = ["cow", "pig", "sheep"][Math.floor(Math.random() * 3)];
+      const a = Math.random() * Math.PI * 2;
+      spawnMob(pk, player.pos.x + Math.cos(a) * 14, player.pos.z + Math.sin(a) * 14);
+    }
+  }
+  renderer.render(scene, camera);
+}
+
+// ---------- modo ANDROID (parece app nativa) ----------
+// En móvil real los controles táctiles nunca salían (nada ponía body.touch).
+// Aquí: se detecta táctil/Android, se enciende el táctil, se ocultan las
+// barras tras ☰/💬 y la imagen se limpia (sin grano ni viñeta, vía CSS).
+function isTouchDevice() {
+  try {
+    if (matchMedia("(pointer:coarse)").matches) return true;
+    if (/android|iphone|ipad|mobile/i.test(navigator.userAgent)) return true;
+    if ("ontouchstart" in window && Math.min(screen.width, screen.height) < 820) return true;
+  } catch (e) {}
+  return false;
+}
+function enableTouchMode() {
+  document.body.classList.add("touch");
+  if (isTouchDevice()) document.body.classList.add("android");
+  // botones flotantes ☰ (barra superior) y 💬 (barra izquierda) del modo Android
+  if (document.body.classList.contains("android") && !$("andMenuBtn")) {
+    const m = document.createElement("button");
+    m.id = "andMenuBtn"; m.textContent = "☰"; m.title = "Menú superior";
+    m.addEventListener("click", () => document.body.classList.toggle("showTop"));
+    document.body.appendChild(m);
+    const c = document.createElement("button");
+    c.id = "andChatBtn"; c.textContent = "💬"; c.title = "Chat y semilla";
+    c.addEventListener("click", () => document.body.classList.toggle("showLeft"));
+    document.body.appendChild(c);
+  }
+  // aviso de girar el móvil (solo si el bloqueo no pudo girar solo)
+  if (document.body.classList.contains("android") && !$("andRotate")) {
+    const r = document.createElement("div");
+    r.id = "andRotate"; r.hidden = true;
+    r.innerHTML = `<b>🔄 Gira tu móvil</b><span>Este juego se juega en horizontal (predeterminado)</span><button id="andRotateOk">▶ Jugar en vertical igualmente</button>`;
+    document.body.appendChild(r);
+    on($("andRotateOk"), "click", () => { portraitOk = true; if (portraitPaused) { portraitPaused = false; if (running && paused && !dead) resumeGame(); } updateOrientation(); });
+  }
+}
+function goFullscreen() {
+  // pantalla completa real (como app nativa) + arranque en horizontal:
+  // al bloquear a landscape, el propio Android gira la pantalla.
+  const lockLand = () => {
+    try {
+      if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(() => {});
+    } catch (e) {}
+  };
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      const p = document.documentElement.requestFullscreen();
+      if (p && p.then) p.then(lockLand).catch(() => {});
+      else setTimeout(lockLand, 300);
+    } else lockLand();
+  } catch (e) {}
+  try { if (screen.orientation && screen.orientation.unlock) { /* se re-bloquea al volver */ } } catch (e) {}
+}
+let portraitOk = false; // "jugar en vertical igualmente" (vale para la sesión)
+let portraitPaused = false; // el juego se pausó solo por estar en vertical
+// Si el navegador no deja bloquear (p. ej. iPhone), se pide girar el móvil.
+// Predeterminado en horizontal: en vertical se pausa hasta girar (o pulsar el botón).
+function updateOrientation() {
+  const port = window.innerHeight > window.innerWidth;
+  document.body.classList.toggle("portrait", port);
+  const show = document.body.classList.contains("android") && port && running && !portraitOk;
+  const ov = $("andRotate");
+  if (ov) ov.hidden = !show;
+  if (show && running && !paused && !dead) { pauseGame(); portraitPaused = true; }
+  else if (!show && portraitPaused && running && paused && !dead) { portraitPaused = false; resumeGame(); }
+}
+function keepAwake() {
+  // que no se apague la pantalla en plena oleada (como una app nativa)
+  try {
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+      navigator.wakeLock.request("screen").catch(() => {});
+    }
+  } catch (e) {}
+}
+
+// ---------- boot ----------
+async function boot() {
+  wireMenu();
+  if (isTouchDevice()) enableTouchMode();
+  // si es un portátil con pantalla táctil, el táctil se enciende al primer toque
+  window.addEventListener("touchstart", function once() {
+    enableTouchMode();
+  }, { once: true, passive: true });
+  // orientación: re-evaluar al girar + re-bloquear al entrar en pantalla completa
+  window.addEventListener("resize", updateOrientation);
+  window.addEventListener("orientationchange", () => setTimeout(updateOrientation, 200));
+  document.addEventListener("fullscreenchange", () => {
+    if (document.fullscreenElement && document.body.classList.contains("android")) goFullscreen();
+    updateOrientation();
+  });
+  if (!window.WebGLRenderingContext) {
+    const e = $("menuError"); if (e) e.textContent = "Este navegador no tiene WebGL.";
+    return;
+  }
+  try { world = new World(); } catch (e) { console.error(e); }
+  player = new Player(world, new THREE.Vector3(spawnPoint.x, spawnPoint.y, spawnPoint.z));
+  try { await loadSprites(); await ensureAtlas(); } catch (e) { console.warn("atlas", e); }
+  booted = true;
+  const bw = $("bootWarn"); if (bw) bw.remove(); // el núcleo SÍ cargó: fuera el aviso
+  // cuenta partidas
+  try {
+    const c = parseInt(localStorage.getItem("czs_plays") || "0", 10);
+    if ($("playCount")) $("playCount").textContent = "🎮 Partidas: " + c;
+  } catch (e) {}
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+else boot();
+// gancho de depuración/pruebas (solo lectura del estado de la partida)
+window.__game = {
+  get player() { return player; },
+  get world() { return world; },
+  get mode() { return mode; },
+  get running() { return running; },
+  get paused() { return paused; },
+  get zombies() { return zombies; },
+  get arrows() { return arrows; },
+  get pickups() { return pickups; },
+  get bowTime() { return bowTime; },
+  get coins() { return coins; },
+  set coins(v) { coins = v; },
+  get hp() { return hp; },
+  set hp(v) { hp = v; },
+  get wave() { return wave; },
+  get shopHp() { return shopHp; },
+  get shopPhase() { return shopPhase; },
+  get maxHp() { return maxHp; },
+  get rawMeat() { return rawMeat; },
+  set rawMeat(v) { rawMeat = v|0; },
+  get cookedMeat() { return cookedMeat; },
+  set cookedMeat(v) { cookedMeat = v|0; },
+  get shelter() { return shelterPos; },
+  get particles() { return particles; },
+  get input() { return input; },
+  get isTouch() { return document.body.classList.contains("touch"); },
+  get isAndroid() { return document.body.classList.contains("android"); },
+  resume: resumeGame,
+  start: startGame,
+  openOven, closeOven, pointToShelter,
+  touchMode: () => { try { enableTouchMode(); } catch (e) {} },
+  cook: () => { try { startCooking(); } catch (e) {} },
+  eatRaw: () => { try { eatRaw(); } catch (e) {} },
+  eatCooked: () => { try { eatCooked(); } catch (e) {} },
+  shelterBuild: () => { try { return buildShelterAt(Math.round(player.pos.x) + 6, Math.round(player.pos.z) + 6); } catch (e) { return null; } },
+  spawnMob: (t, dx, dz) => { try { spawnMob(t, player.pos.x + dx, player.pos.z + dz); } catch (e) {} },
+};
