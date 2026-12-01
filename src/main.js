@@ -176,7 +176,13 @@ async function driveLoadAsync(kind, steps, tok) {
     if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const [label, fn] = steps[i];
     if (stat) stat.textContent = label;
-    try { await fn(tok); } catch (e) { console.warn("[load]", label, e); }
+    // progreso fino dentro del paso (el mallado informa por chunk: la barra no se queda muerta)
+    const setProg = (frac) => {
+      const overall = (i + Math.max(0, Math.min(1, frac))) / total;
+      if (num) num.textContent = String(Math.round(start * (1 - overall)));
+      if (fill) fill.style.width = Math.round(overall * 100) + "%";
+    };
+    try { await fn(tok, setProg); } catch (e) { console.warn("[load]", label, e); }
     if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const left = Math.round(start * (1 - (i + 1) / total));
     if (num) num.textContent = String(left);
@@ -211,7 +217,7 @@ async function startGame(tag) {
     ["Iniciando música…", async () => { try { const m = await import("./music.js"); if (m.startTitle || m.start) { /* suena en el menú */ } } catch (e) {} }],
     ["Cargando texturas…", async () => { await ensureAtlas(); }],
     ["Generando terreno…", async () => { await warmupChunks(spawnFor(tag)); }],
-    ["Construyendo la arena…", async (tok) => { await buildInitialMeshes(tok); }],
+    ["Construyendo la arena…", async (tok, setProg) => { await buildInitialMeshes(tok, setProg); }],
     ["Despertando zombis…", async () => { await new Promise((r) => setTimeout(r, 30)); }],
   ];
   const ok = await driveLoadAsync(kind, steps, myTok);
@@ -256,7 +262,7 @@ function groundHeight(x, z, fromTop) {
   return FLAT_H + 1;
 }
 
-async function buildInitialMeshes(tok) {
+async function buildInitialMeshes(tok, setProg) {
   ensureRenderer();
   if (!chunkGroup) { chunkGroup = new THREE.Group(); scene.add(chunkGroup); }
   const pcx = Math.floor(player ? player.pos.x / CHUNK : spawnPoint.x / CHUNK);
@@ -269,8 +275,10 @@ async function buildInitialMeshes(tok) {
   for (const [cx, cz] of jobs) {
     if (tok !== loadToken || cancelLoad) return; // arranque más nuevo (o ✕): parar
     remeshChunk(cx, cz);
+    n++;
+    if (setProg && (n % 3 === 0 || n === jobs.length)) setProg(n / jobs.length);
     // cede cada 2 chunks para no congelar la barra ni el botón ✕
-    if (++n % 2 === 0) await new Promise((r) => setTimeout(r, 0));
+    if (n % 2 === 0) await new Promise((r) => setTimeout(r, 0));
   }
 }
 
@@ -384,11 +392,17 @@ function remeshChunk(cx, cz) {
     datas[dx + "," + dz] = c;
   }
   const diffs = world.diffs;
+  const hasDiffs = diffs.size > 0; // mundo fresco: sin edictos que buscar
+  const ccx0 = cx * CHUNK, ccz0 = cz * CHUNK;
   function getFast(x, y, z) {
     if (y < 0) return B.BEDROCK;
     if (y >= WORLD_H) return B.AIR;
-    const d = diffs.get(x + "," + y + "," + z);
-    if (d !== undefined) return d;
+    if (hasDiffs) {
+      const d = diffs.get(x + "," + y + "," + z);
+      if (d !== undefined) return d;
+    }
+    const lx = x - ccx0, lz = z - ccz0;
+    if (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK) return base[(y * CHUNK + lz) * CHUNK + lx];
     const ccx = Math.floor(x / CHUNK), ccz = Math.floor(z / CHUNK);
     const arr = datas[(ccx - cx) + "," + (ccz - cz)];
     if (!arr) return B.AIR;
@@ -434,11 +448,13 @@ function remeshChunk(cx, cz) {
   g.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: atlasTex, vertexColors: true, alphaTest: 0.5 }));
+  if (!chunkMat) chunkMat = new THREE.MeshLambertMaterial({ map: atlasTex, vertexColors: true, alphaTest: 0.5 });
+  const m = new THREE.Mesh(g, chunkMat);
   m.matrixAutoUpdate = false;
   chunkGroup.add(m);
   chunkMeshes.set(key, m);
 }
+let chunkMat = null; // un solo material para todos los chunks (81 programas menos)
 
 // ---------- puntero / táctil ----------
 function wirePointer() {
