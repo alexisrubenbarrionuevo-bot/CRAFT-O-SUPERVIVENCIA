@@ -1756,6 +1756,7 @@ self.rpc = {
   #loadOverlay { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; background: rgba(8,12,8,.88); color: #fff; }
   /* ZS loading screen: shown the moment ⚔ is pressed — countdown + music + arena preload, then the class picker */
   #svLoadScreen { position: fixed; inset: 0; z-index: 120; display: flex; align-items: flex-start; justify-content: center; background: transparent; padding: 16px; overflow-y: auto; } /* z 120: above #toast (100) so load toasts never cover the briefing text */
+  #svLoadScreen[hidden] { display: none !important; } /* el display:flex del autor gana al [hidden] del navegador sin esto: en la web estática las pantallas tapaban el menú desde el arranque */
   #svLoadCard { width: min(94vw, 860px); max-height: none; margin: auto; overflow-y: visible; background: #050805; border: 3px solid #39ff88; border-radius: 14px; padding: 20px 32px; text-align: center; color: #7dff9a;
     font-family: Arial, Helvetica, sans-serif; font-weight: 700; text-shadow: 0 0 8px rgba(57,255,136,.7);
     box-shadow: 0 0 34px rgba(57,255,136,.35), inset 0 0 40px rgba(0,0,0,.85);
@@ -1781,6 +1782,7 @@ self.rpc = {
   #svLoadXBtn:hover { background: #400; color: #fff; }
   /* craft start loader: 10s panel (music + preload, then the game leads in at zero) */
   #craftLoadScreen { position: fixed; inset: 0; z-index: 120; display: flex; align-items: flex-start; justify-content: center; background: transparent; padding: 16px; cursor: pointer; overflow-y: auto; } /* z 120: above #toast (100) so load toasts never cover the card */
+  #craftLoadScreen[hidden] { display: none !important; } /* igual que la de ZS: sin esto, en la web estática tapa el menú desde el arranque */
   #craftLoadCard { width: min(94vw, 560px); margin: auto; background: #050805; border: 3px solid #39ff88; border-radius: 14px; padding: 20px 32px; text-align: center; color: #7dff9a;
     font-family: Arial, Helvetica, sans-serif; font-weight: 700; text-shadow: 0 0 8px rgba(57,255,136,.7);
     box-shadow: 0 0 34px rgba(57,255,136,.35), inset 0 0 40px rgba(0,0,0,.85);
