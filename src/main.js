@@ -184,7 +184,13 @@ async function driveLoadAsync(kind, steps, tok) {
       if (num) num.textContent = String(Math.round(start * (1 - overall)));
       if (fill) fill.style.width = Math.round(overall * 100) + "%";
     };
-    try { await fn(tok, setProg); } catch (e) { console.warn("[load]", label, e); }
+    const tStep = performance.now();
+    if (window.blog) window.blog("▶ " + label);
+    let slowN = 0; // si un paso tarda, que lo diga en vez de quedarse mudo
+    const slowT = setInterval(() => { slowN++; if (window.blog) window.blog("⏳ " + label + " (" + (slowN * 10) + "s)…"); }, 10000);
+    try { await fn(tok, setProg); } catch (e) { console.warn("[load]", label, e); if (window.blog) window.blog("⚠ " + label + ": " + String((e && e.message) || e).slice(0, 80)); }
+    clearInterval(slowT);
+    if (window.blog) window.blog("✔ " + label + " " + Math.round(performance.now() - tStep) + "ms");
     if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const left = Math.round(start * (1 - (i + 1) / total));
     if (num) num.textContent = String(left);
@@ -207,6 +213,8 @@ async function driveLoadAsync(kind, steps, tok) {
 async function startGame(tag) {
   if (!booted) { toast("El núcleo aún carga… espera 2 s"); return; }
   const myTok = ++loadToken; // invalida cualquier carga anterior en curso
+  try { const bl = $("bootLog"); if (bl) bl.hidden = false; } catch (e) {}
+  if (window.blog) window.blog("arranque " + tag);
   if (isTouchDevice()) goFullscreen(); // gesto del botón = pantalla completa nativa
   hideAllModals(); show($("menu"), true);
   mode = tag;
@@ -218,6 +226,7 @@ async function startGame(tag) {
   const arena = tag !== "craft" && tag !== "ride";
   try { setWorldSeed(arena ? SV_SEED : 0); } catch (e) {}
   world = new World();
+  try { meshPending = []; } catch (e) {} // mundo fresco: la cola vieja no vale
   if (player) player.world = world;
   for (const [k, m] of chunkMeshes) { if (chunkGroup) chunkGroup.remove(m); m.geometry.dispose(); }
   chunkMeshes.clear();
@@ -278,19 +287,30 @@ async function buildInitialMeshes(tok, setProg) {
   if (!chunkGroup) { chunkGroup = new THREE.Group(); scene.add(chunkGroup); }
   const pcx = Math.floor(player ? player.pos.x / CHUNK : spawnPoint.x / CHUNK);
   const pcz = Math.floor(player ? player.pos.z / CHUNK : spawnPoint.z / CHUNK);
-  const jobs = [];
+  // fase 1 (en la pantalla de carga): solo radio 2 — entras a jugar en ~1/3
+  // del tiempo; el resto (hasta renderR) se encola y entra solo a 2/frame.
+  const near = [], far = [];
   for (let dx = -renderR; dx <= renderR; dx++)
-    for (let dz = -renderR; dz <= renderR; dz++) jobs.push([pcx + dx, pcz + dz]);
-  jobs.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
-  let n = 0;
-  for (const [cx, cz] of jobs) {
+    for (let dz = -renderR; dz <= renderR; dz++)
+      (Math.max(Math.abs(dx), Math.abs(dz)) <= 2 ? near : far).push([pcx + dx, pcz + dz]);
+  near.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
+  let n = 0, maxMs = 0;
+  for (const [cx, cz] of near) {
     if (tok !== loadToken || cancelLoad) return; // arranque más nuevo (o ✕): parar
+    const tC = performance.now();
     remeshChunk(cx, cz);
+    const dC = performance.now() - tC;
+    if (dC > maxMs) maxMs = Math.round(dC);
     n++;
-    if (setProg && (n % 3 === 0 || n === jobs.length)) setProg(n / jobs.length);
+    if (setProg && (n % 2 === 0 || n === near.length)) setProg(0.1 + 0.8 * (n / near.length));
     // cede cada 2 chunks para no congelar la barra ni el botón ✕
     if (n % 2 === 0) await new Promise((r) => setTimeout(r, 0));
   }
+  // fase 2 (ya jugando): el resto entra por la cola de 2 chunks/frame
+  far.sort((a, b) => (Math.hypot(a[0] - pcx, a[1] - pcz) - Math.hypot(b[0] - pcx, b[1] - pcz)));
+  meshPending = far.filter(([cx, cz]) => !chunkMeshes.has(cx + "," + cz));
+  if (window.blog) window.blog("mallado: " + n + " chunks, máx " + maxMs + "ms/chunk, +" + meshPending.length + " en cola");
+  if (setProg) setProg(1);
 }
 
 function beginPlay(tag) {
@@ -321,6 +341,8 @@ function beginPlay(tag) {
   show($("beltGold"), !!spawnPoint.planet);
   if ($("beltGold")) $("beltGold").hidden = false;
   running = true; paused = false;
+  if (window.blog) window.blog("▶ jugando: " + tag);
+  try { setTimeout(() => { const el = $("bootLog"); if (el && running && !paused) el.hidden = true; }, 8000); } catch (e) {}
   buildHotbar(); updateViewItem();
   keepAwake();
   portraitOk = false; portraitPaused = false; // cada partida arranca en horizontal
@@ -1879,6 +1901,7 @@ function keepAwake() {
 // ---------- boot ----------
 async function boot() {
   wireMenu();
+  if (window.blog) window.blog("menú listo");
   if (isTouchDevice()) enableTouchMode();
   // si es un portátil con pantalla táctil, el táctil se enciende al primer toque
   window.addEventListener("touchstart", function once() {
@@ -1895,10 +1918,13 @@ async function boot() {
     const e = $("menuError"); if (e) e.textContent = "Este navegador no tiene WebGL.";
     return;
   }
-  try { world = new World(); } catch (e) { console.error(e); }
+  try { world = new World(); } catch (e) { console.error(e); if (window.blog) window.blog("❌ mundo: " + String((e && e.message) || e).slice(0, 80)); }
   player = new Player(world, new THREE.Vector3(spawnPoint.x, spawnPoint.y, spawnPoint.z));
-  try { await loadSprites(); await ensureAtlas(); } catch (e) { console.warn("atlas", e); }
+  if (window.blog) window.blog("mundo base ok");
+  try { await loadSprites(); await ensureAtlas(); } catch (e) { console.warn("atlas", e); if (window.blog) window.blog("⚠ texturas: " + String((e && e.message) || e).slice(0, 80)); }
+  if (window.blog) window.blog("texturas ok");
   booted = true;
+  if (window.blog) window.blog("núcleo listo ✔");
   const bw = $("bootWarn"); if (bw) bw.remove(); // el núcleo SÍ cargó: fuera el aviso
   // cuenta partidas
   try {
