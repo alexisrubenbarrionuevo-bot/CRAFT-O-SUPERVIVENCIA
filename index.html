@@ -533,6 +533,10 @@ self.rpc = {
 };
 </script>
 <style>
+  /* En la web estática no hay hoja de la plataforma que imponga el [hidden]:
+     sin esto, cualquier regla con display gana al atributo y el panel no se
+     oculta nunca (pantallas de carga eternas). */
+  [hidden] { display: none !important; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; font-family: "Trebuchet MS", Verdana, sans-serif; }
   body { text-align: center; }
@@ -1780,6 +1784,7 @@ self.rpc = {
   #death { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(120,0,0,.55); }
   /* loading screen: stage builds fully before play so the game never stutters in */
   #loadOverlay { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; background: rgba(8,12,8,.88); color: #fff; }
+  #loadOverlay[hidden] { display: none !important; } /* el display:flex del autor gana al hidden sin esto: en la web estática tapaba todo con "Cargando mundo…" */
   /* ZS loading screen: shown the moment ⚔ is pressed — countdown + music + arena preload, then the class picker */
   #svLoadScreen { position: fixed; inset: 0; z-index: 120; display: flex; align-items: flex-start; justify-content: center; background: transparent; padding: 16px; overflow-y: auto; } /* z 120: above #toast (100) so load toasts never cover the briefing text */
   #svLoadScreen[hidden] { display: none !important; } /* el display:flex del autor gana al [hidden] del navegador sin esto: en la web estática las pantallas tapaban el menú desde el arranque */
