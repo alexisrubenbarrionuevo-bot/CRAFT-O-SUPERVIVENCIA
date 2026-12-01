@@ -9,23 +9,26 @@
 // Diario de arranque visible: qué paso va, cuánto tarda y cualquier error.
 // (Para diagnosticar con una foto en el móvil donde no hay consola.)
 window.__bootlog = [];
+window.__bootN = (window.__bootN || 0) + 1; // si la página arranca 2 veces, se ve
 window.blog = function (m) {
   try {
     var t = new Date();
     var hh = String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0") + ":" + String(t.getSeconds()).padStart(2, "0");
-    window.__bootlog.push(hh + " " + m);
+    var s = Math.round(performance.now() / 1000); // segundos desde que abrió (reloj a prueba de cambios de hora)
+    window.__bootlog.push(hh + " [+" + s + "s] " + m);
     if (window.__bootlog.length > 40) window.__bootlog.shift();
     var el = document.getElementById("bootLog");
     if (el) el.textContent = window.__bootlog.slice(-6).join("\n");
   } catch (e) {}
 };
+try { document.addEventListener("visibilitychange", function () { window.blog("pestaña " + document.visibilityState); }); } catch (e) {}
 window.addEventListener("error", function (e) {
   try { window.blog("❌ " + String((e && e.message) || e).slice(0, 120)); } catch (err) {}
 });
 window.addEventListener("unhandledrejection", function (e) {
   try { window.blog("❌ promesa: " + String((e && e.reason && (e.reason.message || e.reason)) || e).slice(0, 120)); } catch (err) {}
 });
-window.blog("página cargada");
+window.blog("página cargada (#" + window.__bootN + ")");
 </script>
 <script type="text/x-server-plugin">
 // CRAFT OR Zombie SURVIVE multiplayer server (PUBLIC source — no secrets here).
