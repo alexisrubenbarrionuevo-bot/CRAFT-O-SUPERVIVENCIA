@@ -168,6 +168,7 @@ async function driveLoadAsync(kind, steps, tok) {
   const num = kind === "zs" ? $("svLoadNum") : $("craftLoadNum");
   const fill = kind === "zs" ? $("svLoadBarFill") : $("craftLoadBarFill");
   const stat = kind === "zs" ? $("svLoadStat") : $("craftLoadStat");
+  const dbg = kind === "zs" ? $("svLoadDbg") : $("craftLoadDbg");
   cancelLoad = false;
   show(scr, true);
   const total = steps.length;
@@ -176,6 +177,7 @@ async function driveLoadAsync(kind, steps, tok) {
     if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
     const [label, fn] = steps[i];
     if (stat) stat.textContent = label;
+    if (dbg) { try { dbg.textContent = "paso " + (i + 1) + "/" + total + " · " + new Date().toLocaleTimeString(); } catch (e) {} }
     // progreso fino dentro del paso (el mallado informa por chunk: la barra no se queda muerta)
     const setProg = (frac) => {
       const overall = (i + Math.max(0, Math.min(1, frac))) / total;
@@ -187,8 +189,14 @@ async function driveLoadAsync(kind, steps, tok) {
     const left = Math.round(start * (1 - (i + 1) / total));
     if (num) num.textContent = String(left);
     if (fill) fill.style.width = Math.round(((i + 1) / total) * 100) + "%";
-    // cede un frame para que la barra se pinte
-    await new Promise((r) => requestAnimationFrame(r));
+    // cede un frame para que la barra se pinte (con red de seguridad: si el
+    // rAF no llega — pestaña en segundo plano, WebView raro — sigue igual)
+    await new Promise((r) => {
+      let done = false;
+      const go = () => { if (!done) { done = true; r(); } };
+      try { requestAnimationFrame(go); } catch (e) { go(); }
+      setTimeout(go, 500);
+    });
     if (cancelLoad || tok !== loadToken) { show(scr, false); return false; }
   }
   show(scr, false);
@@ -214,7 +222,10 @@ async function startGame(tag) {
   for (const [k, m] of chunkMeshes) { if (chunkGroup) chunkGroup.remove(m); m.geometry.dispose(); }
   chunkMeshes.clear();
   const steps = [
-    ["Iniciando música…", async () => { try { const m = await import("./music.js"); if (m.startTitle || m.start) { /* suena en el menú */ } } catch (e) {} }],
+    ["Iniciando música…", async () => {
+      // la música es opcional: si la importación se cuelga (red lenta), se sigue sin ella
+      try { await Promise.race([import("./music.js"), new Promise((r) => setTimeout(r, 12000))]); } catch (e) {}
+    }],
     ["Cargando texturas…", async () => { await ensureAtlas(); }],
     ["Generando terreno…", async () => { await warmupChunks(spawnFor(tag)); }],
     ["Construyendo la arena…", async (tok, setProg) => { await buildInitialMeshes(tok, setProg); }],

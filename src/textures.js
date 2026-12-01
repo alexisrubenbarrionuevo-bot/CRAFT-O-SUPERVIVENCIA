@@ -131,10 +131,16 @@ function applyTint(canvas, tint) {
 const spriteCanvases = new Map();
 function loadImage(src) {
   return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
+    let done = false;
+    const go = (v) => { if (!done) { done = true; resolve(v); } };
+    try {
+      const img = new Image();
+      img.onload = () => go(img);
+      img.onerror = () => go(null);
+      img.src = src;
+      // red lenta/colgada: ninguna textura vale una carga eterna
+      setTimeout(() => go(null), 15000);
+    } catch (e) { go(null); }
   });
 }
 export async function loadSprites() {
