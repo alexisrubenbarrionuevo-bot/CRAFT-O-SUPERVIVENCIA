@@ -30,21 +30,21 @@ export const B = {
 };
 
 export const BLOCK_NAMES = {
-  1: "Grass", 2: "Dirt", 3: "Stone", 4: "Tronco de roble", 5: "Leaves",
-  6: "Sand", 7: "Planks", 8: "Glass", 9: "Bricks", 10: "Cobble",
-  11: "Bedrock", 12: "Mena de carbón", 13: "Water", 14: "Snow",
+  1: "Hierba", 2: "Tierra", 3: "Piedra", 4: "Tronco de roble", 5: "Hojas",
+  6: "Arena", 7: "Tablones", 8: "Cristal", 9: "Ladrillos", 10: "Roca",
+  11: "Piedra base", 12: "Mena de carbón", 13: "Agua", 14: "Nieve",
   15: "Mena de hierro", 16: "Mena de oro", 17: "Mena de diamante", 18: "Mesa de trabajo",
-  19: "Horno", 20: "TNT", 21: "Poppy", 22: "Dandelion", 23: "Mata de hierba",
-  24: "Portal", 25: "Torch", 26: "Puerta de roble", 27: "Puerta de roble", 28: "Puerta de roble (abierta)",
+  19: "Horno", 20: "TNT", 21: "Amapola", 22: "Diente de león", 23: "Mata de hierba",
+  24: "Portal", 25: "Antorcha", 26: "Puerta de roble", 27: "Puerta de roble", 28: "Puerta de roble (abierta)",
   29: "Cama roja", 30: "Cama roja", 31: "Panel de cristal", 35: "Lava",
   36: "Bloque de carbón", 37: "Bloque de hierro", 38: "Bloque de oro", 39: "Bloque de diamante",
   32: "Ladrillo de piedra", 33: "Ladrillo musgoso", 34: "Soporte de madera",
   40: "Horno",
   41: "Madera de roble", 42: "Bloque de hierro bruto", 43: "Bloque de oro bruto",
-  44: "Bloque de hueso", 45: "Sandstone", 46: "Arenisca lisa",
+  44: "Bloque de hueso", 45: "Arenisca", 46: "Arenisca lisa",
   47: "Bloque de nieve", 48: "Valla de roble", 49: "Portón de roble",
   50: "Portón de roble (abierto)", 51: "Trampilla de roble",
-  52: "Trampilla de roble (abierta)", 53: "Gramola", 54: "Lantern",
+  52: "Trampilla de roble (abierta)", 53: "Gramola", 54: "Farol",
   55: "Mesa de flechas", 56: "Roca musgosa",
   57: "Ladrillo de piedra agrietado", 58: "Piedra lisa",
   59: "Papelera",
@@ -571,7 +571,7 @@ function terrainRaw(x, z) { // un-smoothed continuous LAND height, no sea dip (t
   return 84 + (base - 0.5) * 9 + (hills - 0.5) * 4 + mtn * 18 + mPow * 400;
 }
 
-function treeAt(x, z) {
+export function treeAt(x, z) {
   // deterministic: returns height 4-6 or 0
   const [ox, oz] = seedOff();
   const h = terrainHeight(x, z);
@@ -1028,6 +1028,64 @@ export function biomeAt(x, z) {
 }
 export function biomeName(b) {
   return ["Ocean", "Beach", "Snow", "Plains", "Desert", "Forest"][b] || "?";
+}
+// biomas elegibles en el menú (código -> nombre en español + emoji)
+export const BIOME_OPTIONS = [
+  { code: 3, name: "Llanura", icon: "🌾", desc: "pradera clásica con árboles y flores" },
+  { code: 5, name: "Bosque", icon: "🌲", desc: "bosque espeso: madera sin fin" },
+  { code: 4, name: "Desierto", icon: "🏜", desc: "arena, cactus, pozos y pirámides" },
+  { code: 1, name: "Playa", icon: "🏖", desc: "orilla del mar: agua y pesca cerca" },
+];
+// busca en anillos cuadrados crecientes la primera columna del bioma pedido
+// sobre el nivel del mar (biomeAt es ruido puro: barato, sin mundo instanciado).
+// Sin tronco justo en los pies. Devuelve {x, y, z} o null si no hay en 3000 bloques.
+export function findBiomeSpawn(code, fromX = 8, fromZ = 20) {
+  const tryCol = (x, z) => {
+    if (code === 1) {
+      // la playa no existe como bioma en el mapa llano (el mar linda directo
+      // con la hierba): orilla = columna seca con mar a la vista (a ≤10).
+      const h = terrainHeight(x, z);
+      if (h <= SEA || treeAt(x, z)) return null;
+      const W = 10, D = 7;
+      if (biomeAt(x - W, z) !== 0 && biomeAt(x + W, z) !== 0 &&
+          biomeAt(x, z - W) !== 0 && biomeAt(x, z + W) !== 0 &&
+          biomeAt(x - D, z - D) !== 0 && biomeAt(x + D, z - D) !== 0 &&
+          biomeAt(x - D, z + D) !== 0 && biomeAt(x + D, z + D) !== 0) return null;
+      // claro abierto: sin árboles en ±9, columna a columna (que se vea el agua al aparecer)
+      for (let ax = x - 9; ax <= x + 9; ax++)
+        for (let az = z - 9; az <= z + 9; az++)
+          if (treeAt(ax, az)) return null;
+      return { x, y: h + 2, z };
+    }
+    const h = terrainHeight(x, z);
+    if (h <= SEA) return null; // nada de aparecer bajo el agua
+    if (biomeAt(x, z) !== code) return null;
+    if (treeAt(x, z)) return null; // sin tronco justo en los pies
+    // interior del bioma, no el borde: % de columnas iguales en ±28
+    const R = 28, st = 4;
+    let same = 0, n = 0;
+    for (let ax = x - R; ax <= x + R; ax += st)
+      for (let az = z - R; az <= z + R; az += st) {
+        n++;
+        if (biomeAt(ax, az) === code) same++;
+      }
+    if (same / n < 0.6) return null;
+    return { x, y: h + 2, z };
+  };
+  const hit0 = tryCol(fromX, fromZ);
+  if (hit0) return hit0;
+  for (let r = 24; r <= 3000; r += r < 240 ? 24 : 48) {
+    const st = r < 240 ? 6 : 12;
+    for (let dx = -r; dx <= r; dx += st) {
+      const a = tryCol(fromX + dx, fromZ - r) || tryCol(fromX + dx, fromZ + r);
+      if (a) return a;
+    }
+    for (let dz = -r + st; dz <= r - st; dz += st) {
+      const b = tryCol(fromX - r, fromZ + dz) || tryCol(fromX + r, fromZ + dz);
+      if (b) return b;
+    }
+  }
+  return null;
 }
 const SANDY = (b) => b === 1 || b === 4; // beach sand or desert
 const GREEN = (b) => b === 3 || b === 5; // plains grass or forest

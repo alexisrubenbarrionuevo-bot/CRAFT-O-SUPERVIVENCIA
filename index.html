@@ -657,6 +657,7 @@ self.rpc = {
   }
   .slot { width: 52px; height: 52px; background: rgba(255,255,255,.08); border: 2px solid rgba(255,255,255,.25); border-radius: 6px; position: relative; cursor: pointer; }
   .slot.sel { border-color: #fff; box-shadow: 0 0 8px #fff; }
+  #hotbar .slot.full:not(.sel) { background: rgba(124, 207, 74, .30); border-color: #7ccf4a; box-shadow: 0 0 6px rgba(124,207,74,.8); } /* con objetos: verde */
   .slot canvas { width: 40px; height: 40px; image-rendering: pixelated; margin-top: 2px; }
   .slot span { position: absolute; top: 1px; left: 4px; font-size: 10px; color: #ddd; text-shadow: 0 1px 1px #000; }
   #toast { position: fixed; left: 50%; top: 88px; transform: translateX(-50%); color: #ffe9a3; font-size: 16px; text-shadow: 0 1px 3px #000; opacity: 0; transition: opacity .3s; background: rgba(0,0,0,.75); padding: 6px 12px; border-radius: 8px; z-index: 100; pointer-events: none; max-width: 90vw; text-align: center; }
@@ -1404,6 +1405,7 @@ self.rpc = {
   #playPanel #playRideRow b { color: #dcc2ff; }
   #playPanel #playRideBtn { background: #5b2f8f; border-color: #dcc2ff; }
   #playPanel #playRideBtn:hover { background: #7a44bd; }
+  #playBiomeBtns button.sel { background: #1c6b34; border-color: #7dffa8; box-shadow: 0 0 10px rgba(90,255,150,.5); }
   #playPanel #playCraftBtn { background: #1c6b34; border-color: #7dffa8; }
   #playPanel #playCraftBtn:hover { background: #27a04c; }
   #playPanel #playZsBtn { background: #8c1f1f; border-color: #ff9a9a; }
@@ -1509,22 +1511,22 @@ self.rpc = {
   body.android #forgeMM { display: none; } /* minimapa heredado sin datos: círculo negro fuera */
   /* mando clásico: joystick abajo-izquierda (moverse), acciones abajo-derecha */
   body.android #joy { left: 14px; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
-  /* diamante PV/XP pequeño arriba-izquierda (libera la zona del joystick) */
-  body.android #forgeDia { left: 10px; top: calc(150px + env(safe-area-inset-top, 0px)); bottom: auto; transform: scale(.4); transform-origin: top left; opacity: .78; }
   /* barras de estado más pequeñas */
   body.android #forgeExp { width: min(300px, 58vw); }
   body.android #forgeST, body.android #forgeMana { width: 110px; }
   body.android #forgeSTOuter { height: 12px; }
-  /* en horizontal el diamante vuelve abajo-izquierda (no pisa al joystick) */
-  @media (max-height: 500px) {
-    body.android #forgeDia { top: auto; bottom: 10px; transform: none; zoom: .4; }
-  }
   body.android .slot { width: 38px; height: 38px; }
   body.android .slot canvas { width: 30px; height: 30px; }
   body.android .slot span { font-size: 8px; }
   body.android #hotbar { gap: 3px; padding: 4px; zoom: .8; } /* 9 slots caben en 390px */
   body.android #svOvenBtn { top: calc(64px + env(safe-area-inset-top, 0px)) !important; bottom: auto !important; right: 10px !important; }
   body.android #svShelterBtn { top: calc(112px + env(safe-area-inset-top, 0px)) !important; bottom: auto !important; right: 10px !important; }
+  /* en horizontal la columna de 5 botones no cabe (los de arriba se salían de la
+     pantalla y el horno/refugio los tapaban): fila compacta abajo-derecha */
+  @media (max-height: 500px) {
+    body.android #touchBtns { flex-direction: row; right: 10px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); gap: 8px; }
+    body.android #touchBtns button { width: 56px; height: 56px; font-size: 20px; }
+  }
   #andMenuBtn, #andChatBtn { display: none; }
   body.android #andMenuBtn, body.android #andChatBtn { display: block; position: fixed; z-index: 71; width: 46px; height: 46px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; border: 2px solid rgba(255,255,255,.5); font-size: 21px; cursor: pointer; }
   body.android #andMenuBtn { right: 10px; top: calc(10px + env(safe-area-inset-top, 0px)); }
@@ -1731,22 +1733,12 @@ self.rpc = {
   #hud.doomUp #forgeMM { top: 126px; right: 12px; width: 108px; height: 108px; } /* arena: under the wave dial, same size */
   #forgeST { position: absolute; left: 12px; bottom: 272px; width: 150px; }
   #forgeSTOuter { height: 16px; background: rgba(8,10,14,.62); border: 1.5px solid #000; border-radius: 8px; overflow: hidden; }
-  #forgeSTFill { height: 100%; width: 100%; background: #3ddc84; transition: width .25s; }
+  #forgeSTFill { height: 100%; width: 100%; background: #e8963d; transition: width .25s; }
   #forgeSTTxt { display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px #000; padding: 1px 8px 0; }
   #forgeMana { position: absolute; left: 12px; bottom: 310px; width: 150px; }
   #forgeManaOuter { height: 12px; background: rgba(8,10,14,.62); border: 1.5px solid #000; border-radius: 8px; overflow: hidden; }
-  #forgeManaFill { height: 100%; width: 100%; background: #3d8bff; transition: width .25s; }
+  #forgeManaFill { height: 100%; width: 100%; background: #e5484d; transition: width .25s; }
   #forgeManaTxt { display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px #000; padding: 1px 8px 0; }
-  #forgeDia { position: absolute; left: 12px; bottom: 110px; width: 150px; height: 150px; background: rgba(10,10,16,.85); border-radius: 10px; }
-  #forgeDia svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .forgeTriT { position: absolute; inset: 0; clip-path: polygon(0 0, 100% 0, 100% 100%); background: #3a1214; border-radius: 10px; overflow: hidden; }
-  .forgeTriB { position: absolute; inset: 0; clip-path: polygon(0 0, 0 100%, 100% 100%); background: #0d0c35; border-radius: 10px; overflow: hidden; }
-  #forgeHpFill { position: absolute; top: 0; bottom: 0; right: 0; width: 100%; background: #e5484d; transition: width .25s; }
-  #forgeXpFill { position: absolute; top: 0; bottom: 0; left: 0; width: 0%; background: #2421c4; transition: width .25s; }
-  .forgeDiaHp { position: absolute; top: 12%; right: 9%; font-weight: 900; font-size: 20px; color: #fff; text-shadow: 0 1px 3px #000; }
-  .forgeDiaHpV { position: absolute; top: 32%; right: 9%; font-weight: 800; font-size: 13px; color: #ffd7d7; text-shadow: 0 1px 3px #000; }
-  .forgeDiaXp { position: absolute; bottom: 12%; left: 9%; font-weight: 900; font-size: 20px; color: #fff; text-shadow: 0 1px 3px #000; }
-  .forgeDiaXpV { position: absolute; bottom: 32%; left: 9%; font-weight: 800; font-size: 13px; color: #c9c8ff; text-shadow: 0 1px 3px #000; }
   /* 🎛 HUD layout editor (ADMIN only): dragged banners get a dashed frame + name tag */
   #hudLayoutBar { position: fixed; left: 50%; top: 8px; bottom: auto; transform: translateX(-50%); z-index: 45; display: flex; gap: 8px; align-items: center; background: rgba(5,8,12,.94); border: 2px solid #4da3ff; border-radius: 10px; padding: 8px 12px; color: #fff; font-size: 13px; font-weight: 700; pointer-events: auto; white-space: nowrap; max-width: 96vw; flex-wrap: wrap; justify-content: center; touch-action: none; cursor: move; }
   #hudLayoutBar[hidden] { display: none; }
@@ -1806,6 +1798,9 @@ self.rpc = {
   #svBrief b { color: #ffd97a; }
   #svBrief .bCls { font-size: 15px; margin-bottom: 2px; }
   #svBrief .bMission { margin-top: 6px; border-top: 1px solid rgba(255,217,122,.4); padding-top: 6px; color: #e8f2dd; }
+  #digBrief { position: absolute; left: 50%; top: 64px; transform: translateX(-50%); width: min(92vw, 520px); background: rgba(0,0,0,.78); border: 2px solid rgba(155,220,255,.7); border-radius: 10px; padding: 10px 14px; text-align: left; color: #dceeff; font-family: Arial, Helvetica, sans-serif; font-size: 13px; line-height: 1.5; cursor: pointer; z-index: 6; }
+  #digBrief b { color: #9bdcff; }
+  #digBrief small { color: #9fb3c8; }
   #svLoadRules { text-align: left; background: rgba(0,0,0,.4); border: 1px solid rgba(201,162,39,.6); border-radius: 8px; padding: 8px 14px; margin: 4px 0 10px; color: #e8f2dd; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-size: 14px; }
   #svLoadRules b { color: #ffd97a; letter-spacing: 2px; font-size: 15px; }
   #svLoadRulesHead { display: flex; align-items: center; justify-content: center; position: relative; margin-bottom: 2px; }
@@ -2261,26 +2256,17 @@ button { touch-action: manipulation; }
   <div id="sailBanner" hidden></div>
   <div id="svBanner" hidden></div>
   <div id="svBrief" hidden></div>
+  <div id="digBrief" hidden title="Toca para cerrar"></div>
   <div id="svShopWarn" hidden>🛒 TIENDA CERRADA — ¡FUERA! (−1 ♥/s)</div>
-  <div id="hearts"></div>
   <div id="safeBadge" hidden title="Zona segura — sin daño, sin hambre">🛡</div>
-  <div id="hunger"></div>
-  <div id="xpWrap"><div id="xpCoins"></div><div id="xpBarOuter"><div id="xpBar"></div></div><div id="xpLvl"></div></div>
   <div id="dmgFlash"></div>
   <div id="cryFlash"></div>
   <div id="forgeHud">
     <div id="forgeVig"></div>
     <div id="forgeMM" title="Minimapa — clic o Tab: capa"><canvas id="forgeMMCanvas" width="220" height="220"></canvas></div>
     <div id="forgeExp" title="Experiencia"><div id="forgeXpBarOuter"><div id="forgeXpBarFill"></div></div><div id="forgeExpTxt"><span>EXP</span><span id="forgeExpVal"></span></div></div>
-    <div id="forgeST" title="Aguante (energía de comida)"><div id="forgeSTOuter"><div id="forgeSTFill"></div></div><div id="forgeSTTxt"><span>ST</span><span id="forgeSTVal"></span></div></div>
-    <div id="forgeMana" title="Maná — cada hechizo lo consume, se recarga mientras juegas"><div id="forgeManaOuter"><div id="forgeManaFill"></div></div><div id="forgeManaTxt"><span>🔷</span><span id="forgeManaVal"></span></div></div>
-    <div id="forgeDia" title="PV / XP">
-      <div class="forgeTriT"><div id="forgeHpFill"></div></div>
-      <div class="forgeTriB"><div id="forgeXpFill"></div></div>
-      <div class="forgeDiaHp">PV</div><div class="forgeDiaHpV" id="forgeHpVal"></div>
-      <div class="forgeDiaXp">XP</div><div class="forgeDiaXpV" id="forgeXpVal"></div>
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none"><rect x="2" y="2" width="96" height="96" fill="none" stroke="#000" stroke-width="5" vector-effect="non-scaling-stroke"/><line x1="0" y1="0" x2="100" y2="100" stroke="#000" stroke-width="5" vector-effect="non-scaling-stroke"/></svg>
-    </div>
+    <div id="forgeST" title="Hambre — come fruta, carne o pescado para recuperar salud"><div id="forgeSTOuter"><div id="forgeSTFill"></div></div><div id="forgeSTTxt"><span>🍗</span><span id="forgeSTVal"></span></div></div>
+    <div id="forgeMana" title="Salud — si llega a cero mueres"><div id="forgeManaOuter"><div id="forgeManaFill"></div></div><div id="forgeManaTxt"><span>❤</span><span id="forgeManaVal"></span></div></div>
   </div>
   <div id="waterOverlay" hidden></div>
   <div id="f3" hidden></div>
@@ -3049,6 +3035,15 @@ button { touch-action: manipulation; }
     <div class="svSecret" id="playRideRow">
       <div><b>🐎 Toma tu montura</b><small>Mismo mapa que CRAFT — una de cada criatura, x10 PV, x5 daño — captura para montar (10 🔮 pequeñas, 10000 🔮 jefes), las muertes pagan XP + oro + polvo)</small></div>
       <button class="ghost" id="playRideBtn" title="Rancho de criaturas">▶ Jugar</button>
+    </div>
+    <div class="svSecret" id="playBiomeRow">
+      <div><b>🌍 Bioma inicial</b><small id="playBiomeSub">Dónde apareces en CRAFT y monturas</small></div>
+      <div id="playBiomeBtns" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="ghost" data-biome="3" title="Pradera clásica con árboles y flores">🌾 Llanura</button>
+        <button class="ghost" data-biome="5" title="Bosque espeso: madera sin fin">🌲 Bosque</button>
+        <button class="ghost" data-biome="4" title="Arena, cactus, pozos y pirámides">🏜 Desierto</button>
+        <button class="ghost" data-biome="1" title="Orilla del mar: agua y pesca cerca">🏖 Playa</button>
+      </div>
     </div>
     <div class="svSecret" id="playLanRow">
       <div><b>📡 Jugar en red LAN</b><small>Hasta 5 jugadores en la misma red — crea o únete con código</small></div>

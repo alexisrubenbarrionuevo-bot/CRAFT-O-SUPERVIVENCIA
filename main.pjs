@@ -8,5 +8,3 @@ $meta
 
 generateText = {import:ai-text-plugin}
 createServerSocket = {import:server-plugin}
-
-

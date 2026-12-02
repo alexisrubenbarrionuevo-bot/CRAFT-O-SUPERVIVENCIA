@@ -84,6 +84,80 @@ export const sfx = {
     } catch (e) { /* no audio */ }
   },
   eat() { this.munch(); },
+  birds(n = 3) {
+    // pájaros diurnos: trinos agudos encadenados
+    if (!enabled) return;
+    for (let i = 0; i < n; i++) setTimeout(() => {
+      const f = 2400 + Math.random() * 1200;
+      tone(f, 0.09, "sine", 0.03, f * 1.4);
+      setTimeout(() => tone(f * 1.2, 0.07, "sine", 0.025, f * 0.8), 110);
+    }, i * 450);
+  },
+  wind(dry) {
+    // viento: racha grave (llanura/bosque) o seca y aguda (desierto)
+    if (!enabled) return;
+    noise(1.6, dry ? 900 : 450, 0.035);
+    setTimeout(() => noise(1.2, dry ? 700 : 350, 0.03), 900);
+  },
+  waves() {
+    // olas de la orilla: dos vaivenes lentos
+    if (!enabled) return;
+    noise(1.4, 280, 0.05);
+    setTimeout(() => noise(1.8, 220, 0.045), 1200);
+  },
+  leaves() { if (!enabled) return; noise(0.5, 3200, 0.035); setTimeout(() => noise(0.4, 2600, 0.03), 350); }, // fronda del bosque
+  owl() {
+    // búho nocturno del bosque: dos ululates
+    if (!enabled) return;
+    tone(340, 0.28, "sine", 0.045, 300);
+    setTimeout(() => tone(320, 0.4, "sine", 0.045, 260), 400);
+  },
+  howl() {
+    // aullido lejano del desierto de noche: sube y cae
+    if (!enabled) return;
+    tone(420, 1.1, "sine", 0.035, 720);
+    setTimeout(() => tone(720, 1.3, "sine", 0.03, 380), 1100);
+  },
+  drips() {
+    // cueva: gotas con eco
+    if (!enabled) return;
+    for (let i = 0; i < 3; i++) setTimeout(() => {
+      const f = 900 + Math.random() * 700;
+      tone(f, 0.09, "sine", 0.04, f * 1.8);
+    }, i * (500 + Math.random() * 500));
+  },
+  wash() { if (!enabled) return; noise(1.4, 240, 0.05); }, // bajo el agua: murmullo sordo
+  groan() {
+    // arena ZS: quejido grave a lo lejos
+    if (!enabled) return;
+    tone(75, 1.2, "sawtooth", 0.035, 55);
+  },
+  static() { if (!enabled) return; noise(0.3, 5200, 0.05); }, // el Siren Head se esfuma
+  siren() {
+    // sirena lejana tipo alerta aérea: subida y bajada lentas, bajito
+    if (!enabled) return;
+    tone(480, 2.0, "sine", 0.04, 880);
+    setTimeout(() => tone(880, 2.2, "sine", 0.035, 480), 2000);
+  },
+  ambient(zone, night) {
+    // cama de ambiente según zona (water/cave/arena) o bioma (1/3/4/5) + día/noche
+    if (!enabled) return;
+    if (zone === "water") { this.wash(); return; }
+    if (zone === "cave") { this.drips(); if (night) setTimeout(() => this.drips(), 1500); return; }
+    if (zone === "arena") { this.wind(false); if (Math.random() < 0.5) setTimeout(() => this.groan(), 800); return; }
+    if (night) {
+      for (let i = 0; i < 3; i++) setTimeout(() => tone(4200 + Math.random() * 600, 0.06, "sine", 0.022), i * 160); // grillos
+      if (zone === 5) setTimeout(() => this.owl(), 700);
+      else if (zone === 4) setTimeout(() => this.howl(), 700);
+      else if (zone === 1) setTimeout(() => this.waves(), 500);
+      else setTimeout(() => this.wind(false), 600);
+    } else {
+      if (zone === 5) { this.leaves(); this.birds(3); }
+      else if (zone === 4) { this.wind(true); }
+      else if (zone === 1) { this.waves(); setTimeout(() => this.birds(2), 900); }
+      else { this.wind(false); this.birds(2); }
+    }
+  },
 };
 // Backwards-compatible blip used by older call sites.
 export function blip(freq, dur, type) { tone(freq, dur, type, 0.08); }

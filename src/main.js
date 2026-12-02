@@ -5,7 +5,8 @@ import * as THREE from "https://esm.sh/three@0.160.0";
 import {
   B, BLOCK_NAMES, World, CHUNK, WORLD_H, FLAT_H, SEA, SV_SEED,
   ARENA_CX, ARENA_CZ, ARENA_FLOOR, PLANET_C,
-  DIG_CX, DIG_CZ, DIG_TOP, SV_M1000_CX, SV_M1000_CZ, SV_M1000_FLOOR,
+  DIG_CX, DIG_CZ, DIG_TOP, DIG_SHAFT_R, SV_M1000_CX, SV_M1000_CZ, SV_M1000_FLOOR,
+  BIOME_OPTIONS, findBiomeSpawn, biomeAt, terrainHeight, treeAt,
   setWorldSeed,
   faceTile, isOpaque, isSolid, planetFrame,
 } from "./world.js";
@@ -39,12 +40,38 @@ let dmgMul = 1, regenHp = 0, shopDiscount = 0;
 let pClass = null;
 try { pClass = JSON.parse(localStorage.getItem("czs_class") || "null"); } catch (e) { pClass = null; }
 if (!pClass) pClass = { id: "soldado" };
+// bioma inicial (menú 🌍): dónde apareces en CRAFT y monturas; se guarda en este dispositivo
+let spawnBiome = 3;
+try {
+  const sb = parseInt(localStorage.getItem("czs_biome") || "3", 10);
+  if ([1, 3, 4, 5].includes(sb)) spawnBiome = sb;
+} catch (e) {}
+function biomeOpt() { return BIOME_OPTIONS.find((o) => o.code === spawnBiome) || BIOME_OPTIONS[0]; }
+function paintBiomeBtns() {
+  const box = $("playBiomeBtns"); if (!box) return;
+  box.querySelectorAll("[data-biome]").forEach((b) => b.classList.toggle("sel", parseInt(b.dataset.biome, 10) === spawnBiome));
+  const sub = $("playBiomeSub");
+  if (sub) sub.textContent = "Dónde apareces en CRAFT y monturas — " + biomeOpt().icon + " " + biomeOpt().name;
+}
 // tienda: PV + fase entre oleadas
 let shopHp = 100, shopMax = 100, shopPhase = false, shopT = 0, nextWaveT = 0, shopTab = "buy", shopCat = "todo";
 // horno ZS/CRAFT: carne cruda -> cocinada (el horno del menú)
-let rawMeat = 0, cookedMeat = 0, cookT = 0, cooking = false;
+let rawMeat = 0, cookedMeat = 0, cookT = 0, cooking = null; // cooking: null | "meat" | "fish"
+// hambre 0-100: se vacía con el tiempo (más al esprintar); come fruta/carne/pescado para recuperar salud
+let hunger = 100; const hungerMax = 100; let hungerWarned = false, starveT = 0, barsT = 0;
+let rawFish = 0, cookedFish = 0; // pesca: crudo del pez, cocinado en el horno
+// espadas fabricables (todos los modos): daño y golpes restantes
+const SWORDS = [
+  { id: "wood", name: "Espada de madera", icon: "🗡", dmg: 2, hits: 60, cost: { 7: 6 } },
+  { id: "stone", name: "Espada de piedra", icon: "🗡️", dmg: 3.2, hits: 120, cost: { 10: 8 } },
+  { id: "iron", name: "Espada de hierro", icon: "⚔", dmg: 4.5, hits: 250, cost: { 15: 5, 4: 2 } },
+  { id: "diamond", name: "Espada de diamante", icon: "💎", dmg: 7, hits: 500, cost: { 17: 4, 4: 2 } },
+];
+let swordTier = -1, swordLeft = 0; // -1 = puños
 // refugio: cabaña buscable en la arena + kits construibles (tienda)
 let shelterPos = null;
+// ambiente por zona/bioma + Siren Head lejano (craft de noche, inofensivo)
+let ambT = 0, siren = null, sirenWailT = 0, sirenToastDone = false;
 // huellas/partículas al correr
 let particles = [], footAcc = 0;
 let runTime = 0;
@@ -61,6 +88,7 @@ function hideAllModals() {
 }
 function openPlayPanel() {
   hideAllModals(); show($("playPanel"), true);
+  paintBiomeBtns();
 }
 function wireMenu() {
   on($("mdPress"), "click", openPlayPanel);
@@ -71,6 +99,13 @@ function wireMenu() {
   on($("playZsBtn"), "click", () => openClassPanel("zs"));
   on($("playDigBtn"), "click", () => startGame("dig"));
   on($("playRideBtn"), "click", () => startGame("ride"));
+  // selector de bioma inicial (solo CRAFT y monturas: la arena/pozo tienen spawn fijo)
+  document.querySelectorAll("#playBiomeBtns [data-biome]").forEach((b) => on(b, "click", () => {
+    spawnBiome = parseInt(b.dataset.biome, 10) || 3;
+    try { localStorage.setItem("czs_biome", String(spawnBiome)); } catch (e) {}
+    paintBiomeBtns();
+    toast(biomeOpt().icon + " Bioma: " + biomeOpt().name + " — " + biomeOpt().desc);
+  }));
   // tienda y clase en el HUD de ZS
   on($("svShopBtn"), "click", () => openShop());
   on($("svClassBtn"), "click", () => openClassPanel(mode));
@@ -91,6 +126,7 @@ function wireMenu() {
   }
   on($("svLoadXBtn"), "click", () => { loadToken++; cancelLoad = true; });
   on($("craftLoadXBtn"), "click", () => { loadToken++; cancelLoad = true; });
+  on($("digBrief"), "click", () => show($("digBrief"), false)); // cartel del objetivo de Excava: se cierra tocándolo
   on($("resumeBtn"), "click", () => resumeGame());
   on($("respawnBtn2"), "click", () => respawn());
   on($("menuBtn"), "click", () => pauseGame());
@@ -104,6 +140,7 @@ function wireMenu() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if ($("weaponPanel") && !$("weaponPanel").hidden) { closeWeaponPanel(); return; }
       if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) { closeOven(); return; }
       if ($("svShopPanel") && !$("svShopPanel").hidden) { closeShop(); return; }
       if ($("svClassPanel") && !$("svClassPanel").hidden) { show($("svClassPanel"), false); return; }
@@ -120,6 +157,7 @@ function wireMenu() {
       if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) closeOven(); else openOven();
     }
     if (e.key === "t" || e.key === "T") { if (running && !paused && spawnPoint.planet) pointToShelter(); }
+    if (e.key === "g" || e.key === "G") { if (running && !paused) { if ($("weaponPanel") && !$("weaponPanel").hidden) closeWeaponPanel(); else openWeaponPanel(); } }
   });
   // botones del horno + refugio junto a la tienda (se crean una vez)
   if (!$("svOvenBtn")) {
@@ -135,19 +173,41 @@ function wireMenu() {
     o.style.right = "12px"; o.style.top = "240px";
     const s = mk("svShelterBtn", "🏠 Refugio", "Dónde está mi refugio (T)", () => pointToShelter());
     s.style.right = "12px"; s.style.top = "282px";
+    const w = mk("svWeaponBtn", "🗡 Armas", "Espadas fabricables (G)", () => { if ($("weaponPanel") && !$("weaponPanel").hidden) closeWeaponPanel(); else openWeaponPanel(); });
+    w.style.right = "12px"; w.style.top = "324px";
   }
+  // botón para cambiar de modo sin salir: Craft <-> Supervivencia (con monstruos)
+  if (!$("modeSwitchBtn")) {
+    const ms = document.createElement("button");
+    ms.id = "modeSwitchBtn"; ms.title = "Cambiar de modo (Craft ↔ Supervivencia)";
+    ms.style.cssText = "position:fixed;left:10px;top:64px;z-index:31;background:rgba(20,60,20,.72);color:#fff;border:2px solid rgba(125,255,154,.8);border-radius:10px;padding:7px 10px;cursor:pointer;font-size:14px";
+    ms.hidden = true;
+    ms.addEventListener("click", () => {
+      if (!running || paused || dead) return;
+      startGame(mode === "zs" ? "craft" : "zs");
+    });
+    document.body.appendChild(ms);
+  }
+}
+function updateModeBtn() {
+  const ms = $("modeSwitchBtn"); if (!ms) return;
+  const vis = running && !paused && !dead && $("menu") && $("menu").hidden && $("death") && $("death").hidden;
+  ms.hidden = !vis;
+  if (vis) ms.textContent = mode === "zs" ? "🛠 Craft" : "⚔ ¡Horda!";
 }
 
 function pauseGame() {
   if (!running) return;
   paused = true;
   show($("menu"), true); show($("resumeBtn"), true);
+  updateModeBtn();
   if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
 }
 function resumeGame() {
   if (!running) return;
   show($("menu"), false); show($("resumeBtn"), false);
   paused = false;
+  updateModeBtn();
   lockPointer();
 }
 function lockPointer() {
@@ -248,8 +308,11 @@ async function startGame(tag) {
 function spawnFor(tag) {
   if (tag === "zs" || tag === "M-79" || tag === "M-1" || tag === "M-Crtrs") return { x: ARENA_CX + 6, y: ARENA_FLOOR + 2, z: ARENA_CZ + 6, planet: true };
   if (tag === "M-1000") return { x: SV_M1000_CX + 8, y: SV_M1000_FLOOR + 2, z: SV_M1000_CZ + 8 };
-  if (tag === "dig") return { x: DIG_CX + DIG_SHAFT_R + 3, y: DIG_TOP + 2, z: DIG_CZ };
+  if (tag === "dig") return { x: DIG_CX + 13, y: DIG_TOP + 2, z: DIG_CZ }; // en la pradera del borde (no encima del muro): ves la boca y bajas cuando quieras
   if (tag === "M-1" || tag === "M-3" || tag === "M-999") return { x: 600 + 8, y: FLAT_H + 2, z: 8 };
+  // CRAFT y monturas: el spawn se busca en el bioma elegido en el menú (🌍)
+  const bs = findBiomeSpawn(spawnBiome, 8, 20);
+  if (bs) return bs;
   return { x: 8, y: FLAT_H + 3, z: 20 };
 }
 
@@ -323,8 +386,10 @@ function beginPlay(tag) {
   player.planetUp = spawnPoint.planet ? { x: 0, y: 1, z: 0 } : null;
   applyClass();
   dead = false; hp = maxHp; wave = 0; coins = 0; xp = 0; level = 1;
+  hunger = hungerMax; hungerWarned = false; starveT = 0;
+  rawMeat = 0; cookedMeat = 0; rawFish = 0; cookedFish = 0; cooking = null; cookT = 0;
+  swordTier = -1; swordLeft = 0; // cada partida empieza a puños
   shopHp = shopMax = 100; shopPhase = false; runTime = 0;
-  rawMeat = 0; cookedMeat = 0; cooking = false; cookT = 0;
   clearZombies();
   // refugio buscable: cabaña con baliza cerca del spawn (solo arena ZS)
   shelterPos = null;
@@ -341,6 +406,7 @@ function beginPlay(tag) {
   show($("beltGold"), !!spawnPoint.planet);
   if ($("beltGold")) $("beltGold").hidden = false;
   running = true; paused = false;
+  updateModeBtn();
   if (window.blog) window.blog("▶ jugando: " + tag);
   try { setTimeout(() => { const el = $("bootLog"); if (el && running && !paused) el.hidden = true; }, 8000); } catch (e) {}
   buildHotbar(); updateViewItem();
@@ -352,7 +418,18 @@ function beginPlay(tag) {
   }
   import("./skins.js").then((m) => { try { m.paintPaperDoll(); } catch (e) {} }).catch(() => {}); // muñeco "Tú" del HUD
   toast(tag === "zs" ? "⚔ ¡Sobrevive a la horda!" : tag === "dig" ? "⛏ Excava hacia abajo…" : "⛏ ¡A construir!");
+  // cartel del objetivo en EXCAVA (qué hay que hacer y cómo volver a subir)
+  const dg = $("digBrief");
+  if (dg) {
+    if (tag === "dig") {
+      const touch = typeof isTouchDevice === "function" && isTouchDevice();
+      dg.innerHTML = "⛏ <b>EXCAVA PARA SOBREVIVIR</b> — baja por el tubo hasta el fondo: la mena mejora con la profundidad (💎 diamante y 💠 esmeralda abajo del todo). Para volver a subir, salta" + (touch ? " (botón ⤒)" : " (Espacio)") + ": aquí el salto es ×8.<br><small>" + (touch ? "joystick moverte · ⛏ romper · ▣ poner · toca para cerrar" : "WASD moverte · clic romper · 1-9 elegir bloque · toca para cerrar") + "</small>";
+      dg.hidden = false;
+      clearTimeout(dg._t); dg._t = setTimeout(() => { dg.hidden = true; }, 25000);
+    } else dg.hidden = true;
+  }
   if (tag === "craft" || tag === "ride") setTimeout(() => toast("🏹 Arco de caza listo: clic para disparar y cazar"), 2500);
+  if ((tag === "craft" || tag === "ride") && spawnBiome !== 3) setTimeout(() => toast(biomeOpt().icon + " Apareces en: " + biomeOpt().name + " — " + biomeOpt().desc), 4500);
   if (spawnPoint.planet && shelterPos) setTimeout(() => toast("🏠 Hay un REFUGIO con baliza cerca — pulsa T para localizarlo · dentro te curas y aguantas el doble"), 4000);
   if (spawnPoint.planet) setTimeout(() => { ensureOvenPanel(); renderOven(); }, 1000);
   try {
@@ -621,6 +698,11 @@ function buildViewmodel() {
 function updateViewItem() {
   if (!vmItem) return;
   if (clubTime > 0) { vmItem.material.color.setHex(0x5a3a1e); vmItem.material.emissive.setHex(0x000000); return; } // garrote en mano
+  if (swordTier >= 0) { // espada en mano según tier
+    vmItem.material.color.setHex([0x9a6a3a, 0x8a8a8a, 0xd8d8d8, 0x5ef2e0][swordTier] || 0x999999);
+    vmItem.material.emissive.setHex(swordTier === 3 ? 0x0a4440 : 0x000000);
+    return;
+  }
   const c = BLOCK_COLORS[hotbar[selSlot]];
   vmItem.material.color.setHex(c === undefined ? 0x999999 : c);
   vmItem.material.emissive.setHex(hotbar[selSlot] === B.TORCH ? 0x664400 : 0x000000);
@@ -673,7 +755,63 @@ function breakBlock() {
   S("dig", h.id); S("break");
   world.setBlock(h.x, h.y, h.z, B.AIR);
   queueRemeshAround(h.x, h.z);
-  gainBlock(h.id);
+  dropPickup("block:" + h.id, h.x + 0.5, h.y + 0.45, h.z + 0.5); // cae al suelo: acércate y lo atrapas
+  // talar un árbol tira fruta: tronco 35%, hojas 20% (manzana/naranja/durazno curan al recoger)
+  if (h.id === B.LOG || h.id === B.LEAVES) {
+    const p = h.id === B.LOG ? 0.35 : 0.20;
+    if (Math.random() < p) {
+      const f = ["apple", "orange", "peach"][Math.floor(Math.random() * 3)];
+      dropPickup("fruit:" + f, h.x + 0.5, h.y + 0.6, h.z + 0.5);
+    }
+  }
+  // al talar el tronco la copa se pudre: las hojas sin tronco cerca se caen (con algo de fruta)
+  if (h.id === B.LOG) decayLeaves(h.x, h.y, h.z);
+}
+// las hojas aguantan solo si hay un tronco a 5 o menos (por las hojas): si talaste el tronco,
+// la copa entera se deshace en vez de quedarse flotando. Respeta lo que TÚ plantaste (está en diffs).
+function decayLeaves(bx, by, bz) {
+  const R = 6, SUP = 5;
+  const logs = [], leaves = [];
+  for (let x = bx - R; x <= bx + R; x++) for (let y = Math.max(1, by - R); y <= Math.min(WORLD_H - 1, by + R); y++) for (let z = bz - R; z <= bz + R; z++) {
+    const id = world.getBlock(x, y, z);
+    if (id === B.LOG) logs.push([x, y, z]);
+    else if (id === B.LEAVES && !world.diffs.has(x + "," + y + "," + z)) leaves.push([x, y, z]);
+  }
+  if (!leaves.length) return;
+  const sup = new Set();
+  if (logs.length) {
+    const seen = new Set(logs.map(([x, y, z]) => x + "," + y + "," + z));
+    const q = logs.map(([x, y, z]) => [x, y, z, 0]);
+    let qi = 0;
+    while (qi < q.length) {
+      const [x, y, z, d] = q[qi++];
+      if (d >= SUP) continue;
+      for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const k2 = (x + ox) + "," + (y + oy) + "," + (z + oz);
+        if (seen.has(k2)) continue;
+        const id2 = world.getBlock(x + ox, y + oy, z + oz);
+        if (id2 === B.LOG || id2 === B.LEAVES) { seen.add(k2); sup.add(k2); q.push([x + ox, y + oy, z + oz, d + 1]); }
+      }
+    }
+  }
+  const chunks = new Set();
+  for (const [x, y, z] of leaves) {
+    if (sup.has(x + "," + y + "," + z)) continue;
+    world.setBlock(x, y, z, B.AIR);
+    chunks.add(Math.floor(x / CHUNK) + "," + Math.floor(z / CHUNK));
+    if (Math.random() < 0.08) {
+      const f = ["apple", "orange", "peach"][Math.floor(Math.random() * 3)];
+      dropPickup("fruit:" + f, x + 0.5, y + 0.5, z + 0.5);
+    }
+  }
+  for (const k of chunks) { const [cx, cz] = k.split(",").map(Number); remeshChunk(cx, cz); }
+  // lo que estaba posado sobre las hojas caídas vuelve a caer (nada flotando)
+  for (const p of pickups) {
+    if ((isBlockKind(p.kind) || isFruitKind(p.kind)) && p.landed) {
+      const b = world.getBlock(Math.floor(p.mesh.position.x), Math.floor(p.mesh.position.y - 0.2), Math.floor(p.mesh.position.z));
+      if (!isSolid(b)) { p.landed = false; p.vy = 0; p.vx = (Math.random() - 0.5) * 1.5; p.vz = (Math.random() - 0.5) * 1.5; }
+    }
+  }
 }
 function placeBlock() {
   if (!world || !player) return;
@@ -703,6 +841,20 @@ const inv = {};
 function gainBlock(id) {
   inv[id] = (inv[id] || 0) + 1;
   if ($("invTotals")) $("invTotals").textContent = Object.values(inv).reduce((a, b) => a + b, 0) + " bloques";
+  updateHotbarCounts(); // el recuadro se colorea en cuanto tiene algo
+}
+function updateHotbarCounts() {
+  const bar = $("hotbar"); if (!bar || !bar.children.length) return;
+  hotbar.forEach((id, i) => {
+    const d = bar.children[i]; if (!d) return;
+    const n = inv[id] || 0;
+    d.classList.toggle("full", n > 0); // con objetos: verde; vacío: gris
+    let c = d.querySelector(".cnt");
+    if (n > 0) {
+      if (!c) { c = document.createElement("i"); c.className = "cnt"; d.appendChild(c); }
+      if (c.textContent !== String(n)) c.textContent = n;
+    } else if (c) c.remove();
+  });
 }
 function buildHotbar() {
   const bar = $("hotbar"); if (!bar) return;
@@ -710,9 +862,10 @@ function buildHotbar() {
   const names = BLOCK_NAMES;
   hotbar.forEach((id, i) => {
     const d = document.createElement("div");
-    d.className = "slot" + (i === selSlot ? " sel" : "");
+    d.className = "slot" + (i === selSlot ? " sel" : "") + ((inv[id] || 0) > 0 ? " full" : "");
     d.title = names[id] || ("Bloque " + id);
-    d.innerHTML = `<span>${i + 1}</span><b style="font-size:11px">${shortName(id)}</b>`;
+    const n = inv[id] || 0;
+    d.innerHTML = `<span>${i + 1}</span><b style="font-size:11px">${shortName(id)}</b>` + (n > 0 ? `<i class="cnt">${n}</i>` : "");
     d.addEventListener("pointerdown", (e) => { e.preventDefault(); selSlot = i; buildHotbar(); updateViewItem(); });
     bar.appendChild(d);
   });
@@ -720,8 +873,9 @@ function buildHotbar() {
   if (sel) { sel.textContent = names[hotbar[selSlot]] || ""; sel.style.opacity = "1"; clearTimeout(sel._t); sel._t = setTimeout(() => (sel.style.opacity = "0"), 1200); }
 }
 function shortName(id) {
+  if (id === B.LOG) return "Tronco"; // "Tronco de roble" no cabe en el recuadro
   const n = BLOCK_NAMES[id] || "?";
-  return n.length > 7 ? n.slice(0, 7) : n;
+  return n.length > 8 ? n.slice(0, 8) : n;
 }
 
 // ---------- sonidos (procedurales, sin archivos) ----------
@@ -729,9 +883,103 @@ let sfxMod = null;
 function S(fn, ...a) {
   try {
     (sfxMod ? Promise.resolve(sfxMod) : import("./audio.js").then((m) => (sfxMod = m))).then((m) => {
-      try { const f = m.sfx[fn]; if (f) f(...a); } catch (e) {}
+      try { const f = m.sfx[fn]; if (f) f.call(m.sfx, ...a); } catch (e) {}
     }).catch(() => {});
   } catch (e) {}
+}
+// ---------- ambiente por zona/bioma + Siren Head lejano ----------
+// cama de sonido según dónde estés: agua, cueva, arena ZS o bioma (1/3/4/5) + día/noche
+function playAmbient(night) {
+  if (!player || !world) return;
+  if (player.inWater) { S("ambient", "water", night); return; }
+  if (player.pos.y < 70) { S("ambient", "cave", night); return; }
+  if (spawnPoint.planet) { S("ambient", "arena", night); return; }
+  let code = 3;
+  try { code = biomeAt(Math.floor(player.pos.x), Math.floor(player.pos.z)); } catch (e) {}
+  S("ambient", code, night);
+}
+// Siren Head: gigante escuálido de ~20 bloques con dos bocinas y luces rojas.
+// Solo sale de noche en CRAFT, a lo lejos: NO ataca, NO se acerca, NO se le
+// puede pegar (no está en zombies[]: clics y flechas lo ignoran). Si te acercas
+// a menos de 45 bloques se esfuma y reaparece a ~60 en otra dirección.
+function buildSirenHead() {
+  const g = new THREE.Group();
+  const dark = new THREE.MeshBasicMaterial({ color: 0x232833 });
+  const darker = new THREE.MeshBasicMaterial({ color: 0x161a21 });
+  const add = (w, h, d, mat, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); g.add(m); return m; };
+  add(1.0, 12, 1.0, dark, -0.8, 6, 0); // piernas larguísimas
+  add(1.0, 12, 1.0, dark, 0.8, 6, 0);
+  add(2.0, 8, 1.1, darker, 0, 16, 0); // torso escuálido
+  add(0.7, 9, 0.7, dark, -1.7, 15, 0); // brazos caídos
+  add(0.7, 9, 0.7, dark, 1.7, 15, 0);
+  add(0.8, 1.8, 0.8, dark, 0, 20.9, 0); // cuello
+  add(1.6, 1.4, 1.6, darker, 0, 22.4, 0); // cabeza
+  const hornM = new THREE.MeshBasicMaterial({ color: 0x23262e });
+  add(2.6, 1.2, 1.2, hornM, -2.1, 22.9, 0); // bocinas
+  add(2.6, 1.2, 1.2, hornM, 2.1, 22.9, 0);
+  const lampM = new THREE.MeshBasicMaterial({ color: 0xff2222 });
+  const lampL = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), lampM);
+  lampL.position.set(-3.45, 22.9, 0); g.add(lampL);
+  const lampR = lampL.clone(); lampR.position.x = 3.45; g.add(lampR);
+  g.userData.lampL = lampL; g.userData.lampR = lampR; g.userData.blink = false;
+  return g;
+}
+// claro para el Siren Head: suelo seco sin troncos en ±6 y camino hasta ti con
+// pocos árboles (que se le vea de verdad, no tras una pared de copas)
+function sirenSpot(px, pz) {
+  for (let tries = 0; tries < 8; tries++) {
+    const a = Math.random() * Math.PI * 2, r = 52 + Math.random() * 10;
+    const x = px + Math.cos(a) * r, z = pz + Math.sin(a) * r;
+    if (terrainHeight(x, z) <= SEA) continue; // en seco, no dentro del mar
+    let bad = false;
+    for (let ax = x - 6; ax <= x + 6 && !bad; ax++)
+      for (let az = z - 6; az <= z + 6; az++) if (treeAt(ax, az)) { bad = true; break; }
+    if (bad) continue;
+    let trees = 0;
+    for (let t = 0.1; t < 1; t += 0.05) {
+      if (treeAt(px + (x - px) * t, pz + (z - pz) * t)) { trees++; if (trees > 3) break; }
+    }
+    if (trees > 3) continue;
+    return { x, z };
+  }
+  const a = Math.random() * Math.PI * 2, r = 55 + Math.random() * 7;
+  return { x: px + Math.cos(a) * r, z: pz + Math.sin(a) * r };
+}
+function tickSiren(dt, active) {
+  if (!active || !player || !scene) {
+    if (siren) { try { scene && scene.remove(siren.g); } catch (e) {} siren = null; }
+    sirenToastDone = false;
+    return;
+  }
+  if (!siren) {
+    // aparece al caer la noche, a lo lejos (dentro de la zona mallada para que se vea)
+    const s = sirenSpot(player.pos.x, player.pos.z);
+    const g = buildSirenHead();
+    g.position.set(s.x, groundHeight(s.x, s.z, WORLD_H - 1), s.z);
+    scene.add(g);
+    siren = { g, humT: 0 };
+    sirenWailT = 2 + Math.random() * 4;
+    if (!sirenToastDone) { sirenToastDone = true; toast("📡 Algo gigante se mueve a lo lejos… no hace nada, solo mira"); }
+  }
+  const p = siren.g.position;
+  const d = Math.hypot(p.x - player.pos.x, p.z - player.pos.z);
+  if (d < 45) {
+    // te acercaste: se esfuma con chasquido y reaparece lejos en otra dirección
+    const s = sirenSpot(player.pos.x, player.pos.z);
+    p.set(s.x, groundHeight(s.x, s.z, WORLD_H - 1), s.z);
+    S("static");
+  }
+  siren.g.lookAt(player.pos.x, p.y, player.pos.z); // te mira…
+  siren.g.rotation.z = Math.sin(performance.now() / 1000 * 0.5) * 0.02; // …balanceándose
+  siren.humT += dt; // luces rojas alternas en las bocinas
+  if (siren.humT > 0.5) {
+    siren.humT = 0;
+    siren.g.userData.blink = !siren.g.userData.blink;
+    siren.g.userData.lampL.visible = siren.g.userData.blink;
+    siren.g.userData.lampR.visible = !siren.g.userData.blink;
+  }
+  sirenWailT -= dt;
+  if (sirenWailT <= 0) { sirenWailT = 12 + Math.random() * 10; S("siren"); } // sirena lejana cada poco
 }
 // ---------- clases ----------
 const CLASSES = [
@@ -792,6 +1040,10 @@ const MOBS = {
   spider: { icon: "🕷", name: "Araña", hp: 2, speed: 4.3, dmg: 1.5, coins: 8, xp: 6, c1: 0x2b2b33, c2: 0xd23b3b, scale: 0.8, ai: "leap", reach: 1.3, unlock: 3 },
   skeleton: { icon: "💀", name: "Esqueleto", hp: 3, speed: 1.9, dmg: 2, coins: 16, xp: 9, c1: 0xcfcfcf, c2: 0x8a8a8a, scale: 1, ai: "shooter", reach: 1.3, unlock: 4 },
   brute: { icon: "👹", name: "Bruto", hp: 14, speed: 1.5, dmg: 5, coins: 30, xp: 20, c1: 0x7a2e2e, c2: 0xff7a3c, scale: 1.6, ai: "chase", reach: 2.6, unlock: 5 },
+  runner: { icon: "🏃", name: "Corredor", hp: 2, speed: 4.0, dmg: 1, coins: 12, xp: 7, c1: 0x3f9e3f, c2: 0xcc2222, scale: 0.95, ai: "chase", reach: 2.0, unlock: 2 },
+  witch: { icon: "🧙", name: "Bruja", hp: 5, speed: 1.8, dmg: 2, coins: 24, xp: 14, c1: 0x5a2e7a, c2: 0x3f9e3f, scale: 1, ai: "shooter", reach: 1.3, unlock: 5 },
+  giant: { icon: "🦍", name: "Gigante", hp: 26, speed: 1.2, dmg: 8, coins: 60, xp: 40, c1: 0x6e3a3a, c2: 0x4a8a3f, scale: 2.2, ai: "chase", reach: 3.0, unlock: 7 },
+  drowned: { icon: "🌊", name: "Ahogado", hp: 6, speed: 2.2, dmg: 3, coins: 18, xp: 12, c1: 0x2e7a7a, c2: 0x1e4a4a, scale: 1, ai: "swim", reach: 2.0, unlock: 0 },
 };
 // golpe cuerpo a cuerpo con el alcance del arma (zombi 2.3 = espada, bruto 2.6 = garrote)
 function meleeHit(z, d, dt) {
@@ -804,6 +1056,7 @@ function meleeHit(z, d, dt) {
 function clearZombies() {
   for (const z of zombies) scene && scene.remove(z.mesh);
   zombies = [];
+  if (siren) { try { scene && scene.remove(siren.g); } catch (e) {} siren = null; }
   for (const a of arrows) scene && scene.remove(a.mesh);
   arrows = [];
   for (const p of pickups) scene && scene.remove(p.mesh);
@@ -828,6 +1081,7 @@ function buildMobModel(type, T) {
   const s = T.scale || 1;
   const box = (w, h, d, mat) => new THREE.Mesh(new THREE.BoxGeometry(w * s, h * s, d * s), mat);
   let armL = null, armR = null, legL = null, legR = null;
+  let headRef = null, tailRef = null; // pasivos: cabeza que pace + cola que menea
   const extras = [];
   if (type === "spider") {    // araña: cuerpo bajo y ancho, 6 patas finas, 4 ojos con color variado por bicho, colmillos
     const body = box(0.9, 0.45, 0.7, M(T.c1)); body.position.y = 0.55 * s; g.add(body);
@@ -875,6 +1129,19 @@ function buildMobModel(type, T) {
       extras.push({ piv, ph: (qx + qz) * 2 });
     };
     mkLeg(-0.18, 0.12); mkLeg(0.18, 0.12); mkLeg(-0.18, -0.12); mkLeg(0.18, -0.12);
+  } else if (T.ai === "swim" && T.foe === false) {
+    // PEZ: cuerpo horizontal, cola con pivote (meneo al nadar), ojos a los lados
+    const body = box(0.55, 0.3, 0.25, M(T.c1)); g.add(body);
+    const belly = box(0.45, 0.12, 0.2, M(T.c2)); belly.position.y = -0.16 * s; g.add(belly);
+    const tailPiv = new THREE.Group(); tailPiv.position.set(-0.28 * s, 0, 0);
+    const tail = box(0.22, 0.3, 0.06, M(T.c1)); tail.position.x = -0.12 * s; tailPiv.add(tail); g.add(tailPiv);
+    extras.push({ piv: tailPiv, ph: 0 });
+    const eyeM = new THREE.MeshBasicMaterial({ color: 0x101010 });
+    [-1, 1].forEach((q) => {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.02), eyeM);
+      e.position.set(0.18 * s, 0.05, q * 0.14 * s); g.add(e);
+    });
+    const fin = box(0.15, 0.2, 0.04, M(T.c2)); fin.position.set(0, 0.22 * s, 0); fin.rotation.z = -0.4; g.add(fin);
   } else if (T.ai === "graze") {
     // pasivos de 4 patas: cuerpo, cabeza con morro, cuernos/lana según tipo
     const body = box(0.9, 0.6, 0.55, M(T.c1)); body.position.y = 0.7 * s; g.add(body);
@@ -882,6 +1149,7 @@ function buildMobModel(type, T) {
       const wool = box(1.0, 0.75, 0.65, M(0xffffff)); wool.position.y = 0.75 * s; g.add(wool);
     }
     const head = box(0.42, 0.42, 0.42, M(T.c2)); head.position.set(0, 0.95 * s, 0.45 * s); g.add(head);
+    headRef = { mesh: head, baseY: 0.95 * s, s };
     const snout = box(0.24, 0.16, 0.06, M(type === "pig" ? 0xd97f7f : 0xcaa27e));
     snout.position.set(0, 0.88 * s, 0.68 * s); g.add(snout);
     const eyeM = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
@@ -898,6 +1166,7 @@ function buildMobModel(type, T) {
     if (type === "pig") {
       const tail = box(0.06, 0.06, 0.2, M(T.c1));
       tail.position.set(0, 0.75 * s, -0.4 * s); tail.rotation.x = 0.5; g.add(tail);
+      tailRef = tail;
     }
     // 4 patas con pivote
     const mkLegP = (qx, qz) => {
@@ -1005,8 +1274,22 @@ function buildMobModel(type, T) {
       club.position.y = aR.handY;
       armR.add(club);
     }
+    if (type === "witch") {
+      // sombrero picudo de bruja
+      const hatM = M(0x2a1545);
+      const brim = box(0.7, 0.06, 0.7, hatM); brim.position.y = bodyH + 0.5 * s + 0.28 * s; g.add(brim);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.28 * s, 0.55 * s, 8), hatM);
+      cone.position.y = bodyH + 0.5 * s + 0.55 * s; g.add(cone);
+    }
+    if (type === "drowned") {
+      // algas en los hombros
+      [-1, 1].forEach((q) => {
+        const weed = box(0.12, 0.3, 0.12, M(0x2e7d27));
+        weed.position.set(q * 0.38 * s, (bodyH + 0.45) * s, 0); weed.rotation.z = q * 0.3; g.add(weed);
+      });
+    }
   }
-  return { group: g, armL, armR, legL, legR, extras, mats };
+  return { group: g, armL, armR, legL, legR, extras, mats, head: headRef, tail: tailRef };
 }
 function spawnMob(type, x, z) {
   const T = MOBS[type] || PASSIVES[type];
@@ -1030,18 +1313,26 @@ function waveComp(n) {
   if (n >= MOBS.spider.unlock) add("spider", Math.min(n - 1, 8));
   if (n >= MOBS.skeleton.unlock) add("skeleton", Math.min(1 + Math.floor(n / 3), 5));
   if (n >= MOBS.brute.unlock) add("brute", Math.min(Math.floor((n - 3) / 2), 4));
+  if (n >= MOBS.runner.unlock) add("runner", Math.min(2 + n, 10));
+  if (n >= MOBS.witch.unlock) add("witch", Math.min(1 + Math.floor(n / 3), 4));
+  if (n >= MOBS.giant.unlock) add("giant", Math.min(1 + Math.floor((n - 7) / 3), 2));
   return comp;
 }
 function nextWave() {
   wave++;
   const comp = waveComp(wave);
+  // cada 5 oleadas: JEFE (gigante extra + bonus)
+  if (wave >= 5 && wave % 5 === 0) {
+    comp.push("giant");
+    if (wave >= 10) comp.push("giant");
+  }
   const px = player.pos.x, pz = player.pos.z;
   comp.forEach((t, i) => {
     const a = (i / comp.length) * Math.PI * 2 + Math.random() * 0.4;
     const r = 18 + Math.random() * 12;
     spawnMob(t, px + Math.cos(a) * r, pz + Math.sin(a) * r);
   });
-  toast(`🌊 Oleada ${wave} — ¡${comp.length} bichos!`);
+  toast(wave >= 5 && wave % 5 === 0 ? `🌊 Oleada ${wave} ¡JEFE! — ¡${comp.length} bichos, cuidado con el gigante!` : `🌊 Oleada ${wave} — ¡${comp.length} bichos!`);
   S("block");
   hud();
 }
@@ -1068,7 +1359,16 @@ function hitMob() {
   }
   if (!best) return false;
   const club = clubTime > 0;
-  best.hp -= dmgMul * (club ? 3 : 1); // el garrote pega triple
+  const sw = !club && swordTier >= 0 ? SWORDS[swordTier] : null;
+  best.hp -= dmgMul * (club ? 3 : sw ? sw.dmg : 1); // garrote x3, espada según tier, puños x1
+  if (sw) {
+    swordLeft--;
+    if (swordLeft <= 0) {
+      swordTier = -1; swordLeft = 0;
+      toast("🗡 Tu espada se rompió — fabrica otra"); S("break");
+      updateViewItem(); renderWeaponPanel();
+    } else renderWeaponPanel();
+  }
   best.flash = 0.12;
   if (best.T.foe === false) best.fleeT = 3; // los pasivos huyen al primer golpe
   if (club && best.mesh) {
@@ -1086,14 +1386,37 @@ function hitMob() {
 // El esqueleto suelta su arco (35%): recogible que da 60 s de flechas.
 let pickups = [];
 let bowTime = 0, clubTime = 0;
-let stepAcc = 0, wasNight = false, nightT = 0, passiveT = 10;
+let stepAcc = 0, wasNight = false, nightT = 0, passiveT = 10, fishT = 6, drownT = 20;
+// agua cercana (para soltar peces y ahogados): devuelve {x,z} o null
+function findWaterNear(px, pz, r, py) {
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2, d = 5 + Math.random() * r;
+    const x = Math.round(px + Math.cos(a) * d), z = Math.round(pz + Math.sin(a) * d);
+    for (let y = Math.min(Math.floor(py) + 1, WORLD_H - 1); y > Math.floor(py) - 8 && y > 0; y--) {
+      if (world.getBlock(x, y, z) === B.WATER) {
+        const above = world.getBlock(x, y + 1, z);
+        if (above === B.WATER || above === B.AIR) return { x, z };
+        break;
+      }
+    }
+  }
+  return null;
+}
 // Pasivos de CRAFT para cazar con arco: vaca, cerdo, oveja (huyen, dan carne).
 const PASSIVES = {
   cow: { icon: "🐄", name: "Vaca", hp: 4, speed: 1.6, dmg: 0, coins: 4, xp: 3, c1: 0x6b4a35, c2: 0x8a6a4a, scale: 1, ai: "graze", foe: false },
   pig: { icon: "🐖", name: "Cerdo", hp: 3, speed: 2.0, dmg: 0, coins: 4, xp: 3, c1: 0xe8a0a0, c2: 0xf0b8b8, scale: 0.9, ai: "graze", foe: false },
   sheep: { icon: "🐑", name: "Oveja", hp: 3, speed: 1.4, dmg: 0, coins: 5, xp: 4, c1: 0xdedede, c2: 0xffffff, scale: 1, ai: "graze", foe: false },
+  fish: { icon: "🐟", name: "Pez", hp: 2, speed: 2.2, dmg: 0, coins: 3, xp: 2, c1: 0x3d8bff, c2: 0xb8c8d8, scale: 0.7, ai: "swim", foe: false },
 };
-// Recogibles: arco del esqueleto, garrote del bruto, carne cruda/cocinada de pasivos.
+// Recogibles: arco del esqueleto, garrote del bruto, carne cruda/cocinada de pasivos, fruta de los árboles.
+const FRUITS = {
+  apple: { name: "Manzana", icon: "🍎", heal: 4, color: 0xd63b2f },
+  orange: { name: "Naranja", icon: "🍊", heal: 5, color: 0xff8c1a },
+  peach: { name: "Durazno", icon: "🍑", heal: 6, color: 0xffc07f },
+};
+function isFruitKind(kind) { return typeof kind === "string" && kind.indexOf("fruit:") === 0; }
+function isBlockKind(kind) { return typeof kind === "string" && kind.indexOf("block:") === 0; }
 function dropPickup(kind, x, y, z) {
   const g = new THREE.Group();
   if (kind === "bow") {
@@ -1110,11 +1433,33 @@ function dropPickup(kind, x, y, z) {
     knob.position.y = 0.5;
     g.add(handle, knob);
   } else if (kind === "cooked") {
-    // carne COCINADA dorada: cura +14 al recoger
+    // carne COCINADA dorada: se come al recoger (+14 PV, +35 hambre)
     const meat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.3), new THREE.MeshLambertMaterial({ color: 0x8e5a1e }));
     const shine = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.12), new THREE.MeshBasicMaterial({ color: 0xffd94d }));
     shine.position.y = 0.11;
     g.add(meat, shine);
+  } else if (kind === "rawfish" || kind === "cookedfish") {
+    // pescado: plateado crudo (al horno) / dorado cocinado (se come al recoger)
+    const c = kind === "rawfish" ? 0xb8c8d8 : 0xe8a13a;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.14), new THREE.MeshLambertMaterial({ color: c }));
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.04), new THREE.MeshLambertMaterial({ color: c }));
+    tail.position.x = -0.26; tail.rotation.z = 0.5;
+    g.add(body, tail);
+  } else if (typeof kind === "string" && kind.indexOf("block:") === 0) {
+    // bloque roto: cubito del color del bloque, con física (salta y cae al suelo)
+    const id = parseInt(kind.slice(6), 10);
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34),
+      new THREE.MeshLambertMaterial({ color: BLOCK_COLORS[id] || 0xcccccc }));
+    g.add(cube);
+  } else if (isFruitKind(kind)) {
+    // fruta del árbol: bolita del color de la fruta + rabito marrón, con física (cae al suelo)
+    const F = FRUITS[kind.slice(6)] || FRUITS.apple;
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8),
+      new THREE.MeshLambertMaterial({ color: F.color }));
+    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.06),
+      new THREE.MeshLambertMaterial({ color: 0x5a3a1e }));
+    stem.position.y = 0.26;
+    g.add(ball, stem);
   } else {
     // carne CRUDA rosada: al horno del menú para cocinarla (+14) o cómela tal cual (+6)
     const meat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.3), new THREE.MeshLambertMaterial({ color: 0xd98880 }));
@@ -1125,19 +1470,76 @@ function dropPickup(kind, x, y, z) {
   }
   g.position.set(x, y + 0.6, z);
   scene.add(g);
-  pickups.push({ mesh: g, kind, t: Math.random() * 6 });
-  // como máximo 6 recogibles en el suelo
-  if (pickups.length > 6) { const p = pickups.shift(); scene.remove(p.mesh); }
+  const rec = { mesh: g, kind, t: Math.random() * 6 };
+  if (isBlockKind(kind) || isFruitKind(kind)) {
+    // los bloques y la fruta salen disparados y caen (luego el imán te los acerca)
+    rec.vx = (Math.random() - 0.5) * 3; rec.vy = 4 + Math.random() * 2; rec.vz = (Math.random() - 0.5) * 3;
+    rec.landed = false;
+  }
+  pickups.push(rec);
+  // como máximo 14 recogibles: los bloques viejos salen primero (arco/garrote/carne se quedan)
+  if (pickups.length > 14) {
+    let ei = pickups.findIndex((q) => typeof q.kind === "string" && q.kind.indexOf("block:") === 0);
+    if (ei < 0) ei = 0;
+    unpick(ei);
+  }
+}
+// quita un recogible liberando su geometría (sin fugas de GPU en partidas largas)
+function unpick(i) {
+  const p = pickups[i];
+  if (!p) return;
+  try {
+    p.mesh.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { try { m.dispose(); } catch (e) {} });
+    });
+  } catch (e) {}
+  try { scene.remove(p.mesh); } catch (e2) {}
+  pickups.splice(i, 1);
 }
 function tickPickups(dt) {
   for (let i = pickups.length - 1; i >= 0; i--) {
     const p = pickups[i];
     p.t += dt;
+    // bloques rotos y fruta: física + imán (acércate y son tuyos)
+    if (isBlockKind(p.kind) || isFruitKind(p.kind)) {
+      const dx = player.pos.x - p.mesh.position.x, dy = (player.pos.y + 1 - p.mesh.position.y), dz = player.pos.z - p.mesh.position.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (!p.landed) {
+        p.vy -= 22 * dt;
+        p.mesh.position.x += p.vx * dt; p.mesh.position.y += p.vy * dt; p.mesh.position.z += p.vz * dt;
+        const belowId = world.getBlock(Math.floor(p.mesh.position.x), Math.floor(p.mesh.position.y - 0.2), Math.floor(p.mesh.position.z));
+        const thruTree = belowId === B.LEAVES || belowId === B.LOG; // madera y hojas no sostienen recogibles: todo lo del árbol cae al suelo
+        if (p.vy <= 0 && !thruTree && isSolid(belowId)) {
+          p.landed = true;
+          p.mesh.position.y = Math.floor(p.mesh.position.y - 0.2) + 1.2;
+        } else if (p.mesh.position.y < 1) { p.landed = true; p.mesh.position.y = 1.2; }
+      } else {
+        p.mesh.position.y += Math.sin(p.t * 3) * dt * 0.15;
+      }
+      p.mesh.rotation.y += dt * 3;
+      if (d < 2.6 && (p.landed || d < 2)) {
+        const s = 9 * dt / (d || 1); // imán de cerca: vuela hacia ti
+        p.mesh.position.x += dx * s; p.mesh.position.y += dy * s; p.mesh.position.z += dz * s;
+      }
+      if (d < 1.4 || p.t > 90) {
+        if (d < 1.4 && isFruitKind(p.kind)) {
+          const F = FRUITS[p.kind.slice(6)] || FRUITS.apple;
+          eatFood(10, F.heal, `${F.icon} ¡${F.name}! +${F.heal} PV y barriga`);
+        } else if (d < 1.4) {
+          gainBlock(parseInt(p.kind.slice(6), 10) || B.DIRT);
+          S("pop");
+          hud();
+        }
+        unpick(i);
+      }
+      continue;
+    }
     p.mesh.rotation.y += dt * 2;
     p.mesh.position.y += Math.sin(p.t * 3) * dt * 0.3;
     const d = Math.hypot(player.pos.x - p.mesh.position.x, (player.pos.y + 1 - p.mesh.position.y), player.pos.z - p.mesh.position.z);
     if (d < 1.5) {
-      scene.remove(p.mesh); pickups.splice(i, 1);
+      unpick(i);
       if (p.kind === "bow") {
         bowTime = 60;
         toast("🏹 ¡Arco recogido! Clic = disparar (60 s) + tu espada sigue pegando");
@@ -1147,9 +1549,14 @@ function tickPickups(dt) {
         toast("🪨 ¡Garrote! Daño x3 + retroceso (45 s)");
         S("pop"); updateViewItem();
       } else if (p.kind === "cooked") {
-        hp = Math.min(maxHp, hp + 14);
-        toast("🍖 ¡Cocinada! +14 PV");
+        eatFood(35, 14, "🍖 ¡Cocinada! +14 PV y barriga llena");
+      } else if (p.kind === "cookedfish") {
+        eatFood(30, 12, "🐠 ¡Pescado cocinado! +12 PV y barriga llena");
+      } else if (p.kind === "rawfish") {
+        rawFish++;
+        toast(`🐟 Pescado crudo ×${rawFish} — abre el horno (H) para cocinarlo`);
         S("eat");
+        renderOven();
         hud();
       } else {
         rawMeat++;
@@ -1184,8 +1591,16 @@ function killMob(z) {
     dropPickup("club", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
     toast("🪨 ¡El bruto soltó su garrote! (x3 daño + retroceso, 45 s)");
   }
+  if (z.type === "witch" && Math.random() < 0.3) {
+    dropPickup("cooked", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+    toast("🧙 ¡La bruja soltó carne cocinada!");
+  }
+  if (z.type === "drowned" && Math.random() < 0.35) {
+    dropPickup("rawfish", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+  }
   if (z.T.foe === false) {
-    dropPickup("raw", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+    if (z.type === "fish") dropPickup("rawfish", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
+    else dropPickup("raw", z.mesh.position.x, z.mesh.position.y, z.mesh.position.z);
   }
   hud();
   if (zombies.length === 0 && spawnPoint.planet && !shopPhase) {
@@ -1228,7 +1643,8 @@ function explode(z) {
 function shootArrow(z) {
   const from = z.mesh.position.clone(); from.y += 1.4;
   const dir = new THREE.Vector3(player.pos.x - from.x, (player.pos.y + 1.2) - from.y, player.pos.z - from.z).normalize();
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0xffe9a3 }));
+  const boltGreen = z.type === "witch"; // la bruja lanza ponzoña verde
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: boltGreen ? 0x7CFC00 : 0xffe9a3 }));
   mesh.position.copy(from);
   mesh.lookAt(from.clone().add(dir));
   scene.add(mesh);
@@ -1289,8 +1705,8 @@ function tickMobs(dt) {
       if (z.flash <= 0) for (const mt of z.rig.mats) mt.emissive.setHex(0x000000);
     }
     if (z.swing > 0) z.swing -= dt;
-    // animación: balanceo de brazos/piernas al moverse (fase por velocidad)
-    z.phase += dt * (2 + Math.min(d, 12) * 0.55);
+    // animación: balanceo de brazos/piernas al moverse (los pasivos usan su propia velocidad)
+    z.phase += z.T.ai === "graze" ? dt * (1.2 + (z.spd || 0) * 3.2) : dt * (2 + Math.min(d, 12) * 0.55);
     animateRig(z);
     if (z.T.ai === "explode") {
       if (d < 7) {
@@ -1330,6 +1746,55 @@ function tickMobs(dt) {
       meleeHit(z, d, dt);
       continue;
     }
+    // nadadores (pez, ahogado): viven en el agua, a flote bajo la superficie
+    if (z.T.ai === "swim") {
+      const wx = Math.floor(m.x), wz = Math.floor(m.z);
+      const inWater = world.getBlock(wx, Math.floor(m.y + 0.4), wz) === B.WATER;
+      if (inWater) {
+        // superficie: primer no-agua hacia arriba; nada un poco por debajo
+        let surf = Math.floor(m.y + 0.4);
+        for (let y = surf; y < surf + 8; y++) { if (world.getBlock(wx, y, wz) !== B.WATER) { surf = y; break; } }
+        const targetY = surf - 0.8;
+        m.y += Math.max(-2.5 * dt, Math.min(2.5 * dt, targetY - m.y));
+        z.leapT -= dt; // temporizador de cambio de rumbo
+        if (z.T.foe) {
+          // AHOGADO: va a por ti también en el agua
+          if (z.leapT <= 0 || d < 3) { z.leapT = 1 + Math.random(); z.wander = Math.atan2(dx, dz); }
+          if (d > 0.01) {
+            const sp = z.T.speed * dt;
+            const nx = m.x + (dx / d) * sp, nz = m.z + (dz / d) * sp;
+            if (world.getBlock(Math.floor(nx), Math.floor(m.y), Math.floor(nz)) === B.WATER) { m.x = nx; m.z = nz; z.spd = z.T.speed; }
+          }
+          meleeHit(z, d, dt);
+        } else {
+          // PEZ: pasea y huye si le pegan
+          if (z.leapT <= 0) { z.leapT = 2 + Math.random() * 3; z.wander = Math.random() * Math.PI * 2; }
+          let dirx = Math.sin(z.wander || 0), dirz = Math.cos(z.wander || 0), sp = z.T.speed * 0.5;
+          if (z.fleeT > 0) {
+            z.fleeT -= dt;
+            const pd = Math.hypot(px - m.x, pz - m.z) || 1;
+            dirx = (m.x - px) / pd; dirz = (m.z - pz) / pd; sp = z.T.speed;
+          }
+          const nx = m.x + dirx * sp * dt, nz = m.z + dirz * sp * dt;
+          if (world.getBlock(Math.floor(nx), Math.floor(m.y), Math.floor(nz)) === B.WATER) { m.x = nx; m.z = nz; z.spd = sp; }
+          else z.leapT = 0; // pared de agua: gira
+          z.mesh.rotation.y = Math.atan2(dirx, dirz);
+        }
+        continue;
+      }
+      // fuera del agua: el ahogado sale a por ti, el pez se queda varado
+      snapMob(z);
+      if (z.T.foe) {
+        if (d > 0.01) {
+          const sp = Math.min(1.4 + wave * 0.05, 3) * dt;
+          m.x += (dx / d) * sp; m.z += (dz / d) * sp;
+          snapMob(z);
+          z.mesh.rotation.y = Math.atan2(dx, dz);
+        }
+        meleeHit(z, d, dt);
+      }
+      continue;
+    }
     // graze (vaca, cerdo, oveja): pasea y huye si le pegan; las crías crecen
     if (z.T.ai === "graze") {
       if (z.grow > 0) {
@@ -1352,6 +1817,7 @@ function tickMobs(dt) {
         sp = z.T.speed;
       } else if (pd < 4) { dirx = (m.x - px) / (pd || 1); dirz = (m.z - pz) / (pd || 1); sp = z.T.speed * 0.7; }
       m.x += dirx * sp * dt; m.z += dirz * sp * dt;
+      z.spd = sp; // su velocidad real mueve la animación (no tu distancia)
       snapMob(z);
       z.mesh.rotation.y = Math.atan2(dirx, dirz);
       continue;
@@ -1380,6 +1846,32 @@ function snapMob(z) {
 // explotar se hincha en blanco en vez de balancearse.
 function animateRig(z) {
   const r = z.rig, ph = z.phase;
+  if (z.T.ai === "swim" && !z.T.foe) {
+    // pez: la cola menea de lado a lado, el cuerpo acompaña
+    const tail = r.extras[0];
+    if (tail) tail.piv.rotation.y = Math.sin(ph * 6) * 0.6;
+    z.mesh.rotation.z = Math.sin(ph * 6) * 0.08;
+    return;
+  }
+  if (z.T.ai === "graze") {
+    // cuadrúpedo de verdad: pares diagonales en oposición (del-izq + tras-der),
+    // cabeza que pace abajo a comer en ciclos lentos y cola que menea
+    const w1 = Math.sin(ph) * 0.7, w2 = Math.sin(ph + Math.PI) * 0.7;
+    const L = r.extras;
+    if (L[0]) L[0].piv.rotation.x = w1;
+    if (L[3]) L[3].piv.rotation.x = w1;
+    if (L[1]) L[1].piv.rotation.x = w2;
+    if (L[2]) L[2].piv.rotation.x = w2;
+    for (const e of L) e.piv.rotation.y = 0;
+    if (r.head) {
+      const eat = Math.pow(Math.sin(ph * 0.33) * 0.5 + 0.5, 2); // 0..1 lento
+      r.head.mesh.position.y = r.head.baseY - eat * 0.34 * r.head.s;
+      r.head.mesh.rotation.x = eat * 0.7 + Math.sin(ph * 2) * 0.05;
+    }
+    if (r.tail) r.tail.rotation.z = Math.sin(ph * 2.2) * 0.4;
+    if (z.fuse > 0) for (const mt of r.mats) mt.emissive.setHex(0x888888);
+    return;
+  }
   const w = Math.sin(ph) * 0.65, w2 = Math.sin(ph + Math.PI) * 0.65;
   if (z.swing > 0) {
     // ¡tajo! brazo del arma arriba y golpe seco hacia abajo
@@ -1415,13 +1907,15 @@ function shopDestroyed() {
 function die() {
   dead = true;
   show($("death"), true);
+  updateModeBtn();
   if ($("deathMsg")) $("deathMsg").textContent = `Caíste en la oleada ${wave} con ${coins} monedas`;
   if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
 }
 function respawn() {
   player.pos.set(spawnPoint.x, spawnPoint.y + 1, spawnPoint.z);
-  hp = maxHp; dead = false;
+  hp = maxHp; hunger = hungerMax; hungerWarned = false; dead = false;
   show($("death"), false);
+  updateModeBtn();
   if (!paused) lockPointer();
 }
 // ---------- tienda ----------
@@ -1482,7 +1976,7 @@ function renderShop() {
       r.innerHTML = `<span>${BLOCK_NAMES[id] || ("Bloque " + id)} ×${n} <small style="color:#ffd94d">+${val} 🪙/u</small></span>`;
       const b = document.createElement("button");
       b.textContent = `Vender todo (+${val * n})`;
-      b.addEventListener("click", () => { coins += val * n; inv[id] = 0; hud(); renderShop(); });
+      b.addEventListener("click", () => { coins += val * n; inv[id] = 0; hud(); renderShop(); updateHotbarCounts(); });
       r.appendChild(b); rows.appendChild(r);
     }
     return;
@@ -1521,22 +2015,28 @@ function ensureOvenPanel() {
     <div id="zsOvenBar" style="height:10px;background:#111;border:1px solid #666;border-radius:5px;overflow:hidden;margin:6px 0"><i id="zsOvenFill" style="display:block;height:100%;width:0;background:linear-gradient(#fff,#ff9b2e)"></i></div>
     <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px">
     <button id="zsCookBtn" style="background:#3a2410;color:#ffd94d;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🍖 Cocinar 1</button>
+    <button id="zsCookFishBtn" style="background:#10283a;color:#9bdcff;border:2px solid #4da3ff;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🐟 Cocinar 1</button>
     <button id="zsEatRawBtn" style="background:#3a2410;color:#ffb46b;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">😋 Cruda +6</button>
     <button id="zsEatCookedBtn" style="background:#3a2410;color:#ffd94d;border:2px solid #ff9b2e;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🍽 Cocinada +14</button>
+    <button id="zsEatRawFishBtn" style="background:#10283a;color:#9bdcff;border:2px solid #4da3ff;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🐟 Crudo +5</button>
+    <button id="zsEatCookedFishBtn" style="background:#10283a;color:#9bdcff;border:2px solid #4da3ff;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">🐠 Cocinado +12</button>
     <button id="zsOvenXBtn" style="background:#3a2410;color:#fff;border:2px solid #888;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">✕</button></div>
-    <div style="font-size:12px;color:#ffb46b;margin-top:6px">H = abrir/cerrar · cocinar tarda 3 s por carne</div>`;
+    <div style="font-size:12px;color:#ffb46b;margin-top:6px">H = abrir/cerrar · cocinar tarda 3 s por pieza</div>`;
   document.body.appendChild(d);
-  on($("zsCookBtn"), "click", startCooking);
+  on($("zsCookBtn"), "click", () => startCooking("meat"));
+  on($("zsCookFishBtn"), "click", () => startCooking("fish"));
   on($("zsEatRawBtn"), "click", eatRaw);
   on($("zsEatCookedBtn"), "click", eatCooked);
+  on($("zsEatRawFishBtn"), "click", eatRawFish);
+  on($("zsEatCookedFishBtn"), "click", eatCookedFish);
   on($("zsOvenXBtn"), "click", closeOven);
 }
 function renderOven() {
   ensureOvenPanel();
   const el = $("zsOvenInfo");
-  if (el) el.textContent = `🥩 Cruda ×${rawMeat} · 🍖 Cocinada ×${cookedMeat}${cooking ? " · 🔥 cocinando…" : ""}`;
+  if (el) el.textContent = `🥩 Cruda ×${rawMeat} · 🍖 Cocinada ×${cookedMeat} · 🐟 Crudo ×${rawFish} · 🐠 Cocinado ×${cookedFish}${cooking ? " · 🔥 cocinando…" : ""} · 🍗 ${Math.floor(hunger)}/100`;
   const f = $("zsOvenFill");
-  if (f) f.style.width = cooking ? Math.round((1 - cookT / 3) * 100) + "%" : (rawMeat > 0 ? "0%" : "0%");
+  if (f) f.style.width = cooking ? Math.round((1 - cookT / 3) * 100) + "%" : "0%";
 }
 function openOven() {
   if (!running || dead) return;
@@ -1549,20 +2049,46 @@ function closeOven() {
   show($("zsOvenPanel"), false);
   if (!dead && running && !paused) lockPointer();
 }
-function startCooking() {
-  if (cooking || rawMeat <= 0) { toast(rawMeat <= 0 ? "🥩 Sin carne cruda: caza vacas/cerdos/ovejas" : "🔥 Ya se está cocinando…"); return; }
-  cooking = true; cookT = 3;
+// comer: llena la barriga y cura (la barra verde es el hambre, la azul la salud)
+function eatFood(h, heal, msg) {
+  hunger = Math.min(hungerMax, hunger + h);
+  hp = Math.min(maxHp, hp + heal);
+  S("eat"); toast(msg); renderOven(); hud(); updateBars();
+}
+// barras del HUD: ❤ SALUD y 🍗 HAMBRE (sector izquierdo)
+function updateBars() {
+  const hpf = $("forgeManaFill"); if (hpf) hpf.style.width = Math.max(0, Math.min(100, (hp / maxHp) * 100)) + "%";
+  const hpv = $("forgeManaVal"); if (hpv) hpv.textContent = Math.ceil(Math.max(0, hp)) + "/" + maxHp;
+  const huf = $("forgeSTFill"); if (huf) huf.style.width = Math.max(0, Math.min(100, hunger)) + "%";
+  const huv = $("forgeSTVal"); if (huv) huv.textContent = Math.floor(Math.max(0, hunger));
+}
+function startCooking(kind) {
+  if (cooking) { toast("🔥 Ya se está cocinando…"); return; }
+  if (kind === "fish") {
+    if (rawFish <= 0) { toast("🐟 Sin pescado crudo: pesca peces en el agua"); return; }
+    cooking = "fish";
+  } else {
+    if (rawMeat <= 0) { toast("🥩 Sin carne cruda: caza vacas/cerdos/ovejas"); return; }
+    cooking = "meat";
+  }
+  cookT = 3;
   S("click"); renderOven();
 }
 function eatRaw() {
   if (rawMeat <= 0) { toast("🥩 No tienes carne cruda"); return; }
-  rawMeat--; hp = Math.min(maxHp, hp + 6);
-  S("eat"); toast("😋 +6 PV (cruda — cocínala para +14)"); renderOven(); hud();
+  rawMeat--; eatFood(15, 6, "😋 +6 PV y barriga llena (cruda — cocínala para +14)");
 }
 function eatCooked() {
   if (cookedMeat <= 0) { toast("🍖 Cocina carne primero (botón Cocinar)"); return; }
-  cookedMeat--; hp = Math.min(maxHp, hp + 14);
-  S("eat"); toast("🍖 ¡Qué rica! +14 PV"); renderOven(); hud();
+  cookedMeat--; eatFood(35, 14, "🍖 ¡Qué rica! +14 PV y mucha barriga");
+}
+function eatRawFish() {
+  if (rawFish <= 0) { toast("🐟 No tienes pescado crudo"); return; }
+  rawFish--; eatFood(12, 5, "😋 +5 PV (crudo — cocínalo para +12)");
+}
+function eatCookedFish() {
+  if (cookedFish <= 0) { toast("🐟 Cocina pescado primero (botón Cocinar)"); return; }
+  cookedFish--; eatFood(30, 12, "🐟 ¡Pescado al punto! +12 PV y mucha barriga");
 }
 function tickOven(dt) {
   if (!cooking) return;
@@ -1570,10 +2096,65 @@ function tickOven(dt) {
   const f = $("zsOvenFill");
   if (f) f.style.width = Math.round((1 - Math.max(0, cookT) / 3) * 100) + "%";
   if (cookT <= 0) {
-    cooking = false; rawMeat = Math.max(0, rawMeat - 1); cookedMeat++;
-    S("pop"); toast("🔥 ¡Carne lista! 🍖 +1 cocinada (cómela en el horno)");
+    if (cooking === "fish") { rawFish = Math.max(0, rawFish - 1); cookedFish++; toast("🔥 ¡Pescado listo! 🐟 +1 cocinado (cómelo en el horno)"); }
+    else { rawMeat = Math.max(0, rawMeat - 1); cookedMeat++; toast("🔥 ¡Carne lista! 🍖 +1 cocinada (cómela en el horno)"); }
+    cooking = null;
+    S("pop");
     renderOven();
   }
+}
+// ---------- ARMAS (todos los modos): espadas fabricables con bloques ----------
+function ensureWeaponPanel() {
+  if ($("weaponPanel")) return;
+  const d = document.createElement("div");
+  d.id = "weaponPanel";
+  d.hidden = true;
+  d.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:80;background:rgba(12,14,20,.95);border:2px solid #9bdcff;border-radius:12px;padding:14px 16px;color:#fff;min-width:300px;max-width:92vw;text-align:center;font-family:inherit";
+  d.innerHTML = `<b style="font-size:17px">🗡 Armas</b><div id="weaponRows" style="margin:8px 0;display:flex;flex-direction:column;gap:6px"></div>
+    <div style="display:flex;gap:6px;justify-content:center"><button id="weaponXBtn" style="background:#222a33;color:#fff;border:2px solid #888;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:14px">✕</button></div>
+    <div style="font-size:12px;color:#9fb3c8;margin-top:6px">G = abrir/cerrar · clic = golpear (puños ×1)</div>`;
+  document.body.appendChild(d);
+  on($("weaponXBtn"), "click", closeWeaponPanel);
+}
+function swordCostText(sw) {
+  return Object.entries(sw.cost).map(([id, n]) => `${BLOCK_NAMES[id] || id} ${(inv[id] || 0)}/${n}`).join(" + ");
+}
+function renderWeaponPanel() {
+  ensureWeaponPanel();
+  const rows = $("weaponRows"); if (!rows) return;
+  rows.innerHTML = "";
+  SWORDS.forEach((sw, i) => {
+    const can = Object.entries(sw.cost).every(([id, n]) => (inv[id] || 0) >= n);
+    const eq = swordTier === i;
+    const r = document.createElement("div");
+    r.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:space-between;background:rgba(0,0,0,.35);border:2px solid " + (eq ? "#7CFC00" : "rgba(155,220,255,.4)") + ";border-radius:8px;padding:6px 10px";
+    r.innerHTML = `<span style="text-align:left">${sw.icon} <b>${sw.name}</b><br><small style="color:#ffd94d">daño ×${sw.dmg} · ${sw.hits} golpes</small><br><small style="color:#9fb3c8">${swordCostText(sw)}${eq ? ` · <b style="color:#7CFC00">equipada (${swordLeft})</b>` : ""}</small></span>`;
+    const b = document.createElement("button");
+    b.style.cssText = "background:#1d2f45;color:#fff;border:2px solid #9bdcff;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px;white-space:nowrap";
+    if (eq) { b.textContent = "Equipada ✓"; b.disabled = true; }
+    else { b.textContent = can ? "Fabricar" : "Faltan"; b.disabled = !can; }
+    b.addEventListener("click", () => craftSword(i));
+    r.appendChild(b); rows.appendChild(r);
+  });
+}
+function craftSword(i) {
+  const sw = SWORDS[i]; if (!sw) return;
+  if (!Object.entries(sw.cost).every(([id, n]) => (inv[id] || 0) >= n)) { toast("🧱 Te faltan bloques: " + swordCostText(sw)); return; }
+  for (const [id, n] of Object.entries(sw.cost)) inv[id] -= n;
+  swordTier = i; swordLeft = sw.hits;
+  S("pop"); toast(`${sw.icon} ¡${sw.name} fabricada! Daño ×${sw.dmg} (${sw.hits} golpes)`);
+  updateViewItem(); renderWeaponPanel(); updateHotbarCounts(); hud();
+}
+function openWeaponPanel() {
+  if (!running || dead) return;
+  ensureWeaponPanel();
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+  show($("weaponPanel"), true);
+  renderWeaponPanel();
+}
+function closeWeaponPanel() {
+  show($("weaponPanel"), false);
+  if (!dead && running && !paused) lockPointer();
 }
 // ---------- REFUGIO: buscar uno + construir el tuyo ----------
 // Responde a "¿puedo construir un refugio o buscar uno?": SÍ a las dos.
@@ -1662,6 +2243,7 @@ function hud() {
   if ($("svBarText")) $("svBarText").textContent = `⚔ Oleada ${Math.max(1, wave)} · 💀 ${zombies.length} · 🪙 ${coins} · Nv.${level}`;
   const f = $("svShopHpFill");
   if (f) f.style.width = Math.max(0, (shopHp / shopMax) * 100) + "%";
+  updateBars(); // ❤ salud + 🍗 hambre del sector izquierdo
   const pf = $("svShopPanelHp");
   if (pf) {
     pf.hidden = false;
@@ -1689,6 +2271,16 @@ function tick(t) {
   }
   // curación del médico
   if (regenHp && !dead && hp < maxHp) { hp = Math.min(maxHp, hp + regenHp * dt); hud._t = (hud._t || 0) + dt; if (hud._t > 1) { hud._t = 0; hud(); } }
+  // hambre: se vacía con el tiempo (más al esprintar); con barriga llena te curas solo, vacía te mueres
+  if (!dead && running && !paused) {
+    const moving = input.forward || input.back || input.left || input.right;
+    hunger = Math.max(0, hunger - dt * (100 / 540) * (input.sprint && moving ? 2.2 : 1));
+    if (hunger <= 0) { starveT += dt; if (starveT > 1) { starveT = 0; hurtPlayer(2); toast("😵 ¡Te mueres de hambre! Come fruta, carne o pescado"); } }
+    else if (hunger >= 60 && hp < maxHp && hp > 0) hp = Math.min(maxHp, hp + 0.5 * dt);
+    if (hunger < 30 && !hungerWarned) { hungerWarned = true; toast("😋 Tienes hambre: come fruta, carne o pescado para recuperar salud"); S("pop"); }
+    if (hunger > 45) hungerWarned = false;
+    barsT += dt; if (barsT > 1) { barsT = 0; updateBars(); }
+  }
   // temporizadores de ZS: tienda abierta y cuenta atrás de oleada
   if (spawnPoint.planet && !dead) {
     runTime += dt;
@@ -1792,10 +2384,11 @@ function tick(t) {
     clubTime -= dt;
     if (clubTime <= 0) { clubTime = 0; toast("🪨 El garrote se rompió"); updateViewItem(); }
   }
-  // cinturón de arma: arco/garrote activos (todos los modos)
+  // cinturón de arma: arco/garrote/espada activos (todos los modos)
   const bm = $("beltMag");
   if (bm) {
-    const txt = clubTime > 0 ? `🪨 ${Math.ceil(clubTime)}s` : bowTime > 0 ? `🏹 ${Math.ceil(bowTime)}s` : (!spawnPoint.planet ? "🏹 ∞" : "");
+    const sw = swordTier >= 0 ? SWORDS[swordTier] : null;
+    const txt = clubTime > 0 ? `🪨 ${Math.ceil(clubTime)}s` : bowTime > 0 ? `🏹 ${Math.ceil(bowTime)}s` : sw ? `${sw.icon} ${sw.name.replace("Espada de ", "")} ${swordLeft}` : (!spawnPoint.planet ? "🏹 ∞" : "");
     bm.textContent = txt; bm.style.display = txt ? "block" : "none";
   }
   // pasos al andar + grillos de noche
@@ -1803,13 +2396,11 @@ function tick(t) {
     stepAcc = (stepAcc || 0) + dt * 6.5;
     if (stepAcc > 2.4) { stepAcc = 0; S("step", player.inWater); }
   }
-  if (dayCycle) {
-    const night = Math.sin(dayTime * Math.PI * 2) < -0.15;
-    if (night && !wasNight) S("night");
-    wasNight = night;
-    nightT = (nightT || 0) + dt;
-    if (night && nightT > 9) { nightT = 0; S("night"); }
-  }
+  // ambiente según zona/bioma/día-noche + Siren Head lejano (craft de noche)
+  const nightNow = dayCycle ? Math.sin(dayTime * Math.PI * 2) < -0.15 : false;
+  ambT += dt;
+  if (ambT > 9) { ambT = -Math.random() * 3; playAmbient(nightNow); }
+  tickSiren(dt, nightNow && mode === "craft" && !spawnPoint.planet);
   // pasivos de CRAFT: aparecen solos hasta 5
   if (!spawnPoint.planet) {
     passiveT = (passiveT || 0) + dt;
@@ -1819,6 +2410,27 @@ function tick(t) {
       const pk = ["cow", "pig", "sheep"][Math.floor(Math.random() * 3)];
       const a = Math.random() * Math.PI * 2;
       spawnMob(pk, player.pos.x + Math.cos(a) * 14, player.pos.z + Math.sin(a) * 14);
+    }
+    // peces donde haya agua cerca (hasta 4)
+    fishT = (fishT || 0) + dt;
+    if (fishT > 12) {
+      fishT = 0;
+      const nFish = zombies.filter((z) => z.type === "fish").length;
+      if (nFish < 4) {
+        const w = findWaterNear(player.pos.x, player.pos.z, 16, player.pos.y);
+        if (w) { spawnMob("fish", w.x, w.z); if (Math.random() < 0.5) spawnMob("fish", w.x + 1, w.z - 1); }
+      }
+    }
+    // ahogados de noche donde haya agua (hasta 3; de día como mucho 1 merodeador)
+    drownT = (drownT || 0) + dt;
+    const night = dayCycle ? Math.sin(dayTime * Math.PI * 2) < -0.15 : false;
+    if (drownT > (night ? 25 : 60)) {
+      drownT = 0;
+      const nDr = zombies.filter((z) => z.type === "drowned").length;
+      if (nDr < (night ? 3 : 1)) {
+        const w = findWaterNear(player.pos.x, player.pos.z, 20, player.pos.y);
+        if (w) { spawnMob("drowned", w.x, w.z); if (night) toast("🌊 Algo se mueve en el agua…"); }
+      }
     }
   }
   renderer.render(scene, camera);
@@ -1889,14 +2501,25 @@ function updateOrientation() {
   if (show && running && !paused && !dead) { pauseGame(); portraitPaused = true; }
   else if (!show && portraitPaused && running && paused && !dead) { portraitPaused = false; resumeGame(); }
 }
+let wakeSentinel = null;
 function keepAwake() {
   // que no se apague la pantalla en plena oleada (como una app nativa)
   try {
     if (navigator.wakeLock && navigator.wakeLock.request) {
-      navigator.wakeLock.request("screen").catch(() => {});
+      navigator.wakeLock.request("screen").then((s) => { wakeSentinel = s; }).catch(() => {});
     }
   } catch (e) {}
 }
+// al volver a la pestaña el bloqueo se ha perdido: se pide otra vez; y si se
+// oculta en plena partida se pausa (no simula a ciegas con todo frenado)
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    try { wakeSentinel = null; } catch (e) {}
+    if (running && !paused && !dead && !portraitPaused) pauseGame();
+  } else {
+    keepAwake();
+  }
+});
 
 // ---------- boot ----------
 async function boot() {
@@ -1957,8 +2580,20 @@ window.__game = {
   set rawMeat(v) { rawMeat = v|0; },
   get cookedMeat() { return cookedMeat; },
   set cookedMeat(v) { cookedMeat = v|0; },
+  get rawFish() { return rawFish; },
+  set rawFish(v) { rawFish = v|0; },
+  get cookedFish() { return cookedFish; },
+  set cookedFish(v) { cookedFish = v|0; },
+  get hunger() { return hunger; },
+  set hunger(v) { hunger = +v; },
+  get swordTier() { return swordTier; },
+  get inv() { return inv; },
   get shelter() { return shelterPos; },
   get particles() { return particles; },
+  get siren() { return siren ? { x: siren.g.position.x, z: siren.g.position.z } : null; },
+  get camera() { return camera; },
+  get dayTime() { return dayTime; },
+  set dayTime(v) { dayTime = +v || 0; },
   get input() { return input; },
   get isTouch() { return document.body.classList.contains("touch"); },
   get isAndroid() { return document.body.classList.contains("android"); },
