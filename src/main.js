@@ -393,6 +393,7 @@ function beginPlay(tag) {
   rawMeat = 0; cookedMeat = 0; rawFish = 0; cookedFish = 0; cooking = null; cookT = 0;
   swordTier = -1; swordLeft = 0; // cada partida empieza a puños
   shopHp = shopMax = 100; shopPhase = false; runTime = 0;
+  dogSpawned = false; craftNightMsg = false; craftNightT = 10; // perritos + noche frescos
   clearZombies();
   // refugio buscable: cabaña con baliza cerca del spawn (solo arena ZS)
   shelterPos = null;
@@ -587,6 +588,7 @@ function wirePointer() {
   el.addEventListener("click", () => { if (running && !paused && !window.__noLock) lockPointer(); });
   el.addEventListener("mousedown", (e) => {
     if (!running || paused || dead) return;
+    if (Date.now() - (window.__lastTouchT || 0) < 600) return; // ratón sintético tras un toque: el tap ya disparó su acción
     if (document.pointerLockElement !== el && matchMedia("(pointer:fine)").matches && !window.__noLock) return;
     if (e.button === 0) breakBlock();
     else if (e.button === 2) placeBlock();
@@ -620,7 +622,18 @@ function wirePointer() {
 }
 function wireTouch() {
   const joy = $("joy"), knob = $("joyKnob"), view = $("touchView");
-  let joyId = null, lookId = null, lx = 0, ly = 0;
+  let joyId = null, lookId = null, lx = 0, ly = 0, tapCand = null; // tap = toque corto sin arrastrar -> acción al centro
+  const TAP_MS = 350, TAP_PX = 14;
+  const noTapZone = (tgt) => !!(tgt && tgt.closest && tgt.closest("#touchBtns,#joy,#hotbar,#quickBtns,button,#menu,#skinPanel,#touchUI button"));
+  window.addEventListener("touchstart", (e) => {
+    if (!running || paused || dead) return;
+    for (const t of e.changedTouches) {
+      if (noTapZone(e.target)) continue; // botones/joystick/menús: no son taps de acción
+      tapCand = { id: t.identifier, x: t.clientX, y: t.clientY, t: Date.now() };
+      window.__tapDbg = window.__tapDbg || { starts: 0, ends: 0, fired: 0, nofire: "" };
+      window.__tapDbg.starts++;
+    }
+  }, { passive: true });
   const setKnob = (dx, dy) => { if (knob) knob.style.transform = `translate(${dx}px,${dy}px)`; };
   if (joy) {
     joy.addEventListener("touchstart", (e) => { joyId = e.changedTouches[0].identifier; e.preventDefault(); }, { passive: false });
@@ -645,8 +658,21 @@ function wireTouch() {
       for (const t of e.changedTouches) {
         if (t.identifier === joyId) { joyId = null; setKnob(0, 0); input._tF = input._tB = input._tL = input._tR = input.forward = input.back = input.left = input.right = false; }
         if (t.identifier === lookId) lookId = null;
+        window.__lastTouchT = Date.now(); // todo toque tapa el ratón sintético que viene detrás
+        if (tapCand && t.identifier === tapCand.id) {
+          const dt = Date.now() - tapCand.t;
+          const moved = Math.hypot(t.clientX - tapCand.x, t.clientY - tapCand.y);
+          const ok = dt < TAP_MS && moved < TAP_PX && running && !paused && !dead;
+          tapCand = null;
+          window.__tapDbg = window.__tapDbg || { starts: 0, ends: 0, fired: 0, nofire: "" };
+          window.__tapDbg.ends++;
+          // toque corto sin arrastrar en la vista 3D = acción al centro (romper/atacar/disparar)
+          if (ok) { window.__tapDbg.fired++; breakBlock(); }
+          else window.__tapDbg.nofire = `dt=${Math.round(dt)} moved=${moved.toFixed(1)} run=${running} pau=${paused} dead=${dead}`;
+        }
       }
     });
+    window.addEventListener("touchcancel", () => { tapCand = null; lookId = null; });
   }
   if (view) {
     view.addEventListener("touchstart", (e) => {
@@ -712,6 +738,9 @@ function updateViewItem() {
 }
 function tickViewmodel(dt, moving) {
   if (!vmGroup) return;
+  // en táctil el brazo se trae al centro (en PC sigue a la derecha como siempre)
+  const touchUI = document.body.classList.contains("android") || document.body.classList.contains("touch");
+  vmGroup.position.x = touchUI ? -0.18 : 0;
   if (moving) bobT += dt * 9; // balanceo al andar
   if (swingT > 0) {
     swingT -= dt;
@@ -1172,6 +1201,37 @@ function buildMobModel(type, T) {
       e.position.set(0.18 * s, 0.05, q * 0.14 * s); g.add(e);
     });
     const fin = box(0.15, 0.2, 0.04, M(T.c2)); fin.position.set(0, 0.22 * s, 0); fin.rotation.z = -0.4; g.add(fin);
+  } else if (type === "dog" || type === "dogb") {
+    // 🐶 PERRITOS (Estrellita gris como la foto, Blaky negro): cuerpo robusto,
+    // cabezota, orejas caídas, pecho blanco, ojos azules (Estrellita) u oscuros (Blaky)
+    const gray = M(T.c1), dark = M(type === "dogb" ? 0x1a1a20 : 0x565e6e);
+    const dbody = box(0.95, 0.62, 0.6, gray); dbody.position.y = 0.72 * s; g.add(dbody);
+    const chest = box(0.5, 0.42, 0.14, M(0xf0f0f0)); chest.position.set(0, 0.62 * s, 0.3 * s); g.add(chest);
+    const dhead = box(0.5, 0.46, 0.44, M(T.c2)); dhead.position.set(0, 1.02 * s, 0.5 * s); g.add(dhead);
+    headRef = { mesh: dhead, baseY: 1.02 * s, s };
+    const snout = box(0.26, 0.18, 0.2, dark); snout.position.set(0, 0.94 * s, 0.76 * s); g.add(snout);
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 0.03), new THREE.MeshBasicMaterial({ color: 0x14141a }));
+    nose.position.set(0, 0.97 * s, 0.87 * s); g.add(nose);
+    const deyeM = new THREE.MeshBasicMaterial({ color: type === "dogb" ? 0x2a1a12 : 0x86b8e8 }); // Blaky ojos oscuros, Estrellita azules
+    [-1, 1].forEach((q) => {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.02), deyeM);
+      e.position.set(q * 0.15 * s, 1.08 * s, 0.73 * s); g.add(e);
+    });
+    [-1, 1].forEach((q) => { // orejas caídas
+      const ear = box(0.14, 0.3, 0.1, dark);
+      ear.position.set(q * 0.28 * s, 1.2 * s, 0.45 * s); ear.rotation.z = q * 0.55; g.add(ear);
+    });
+    // 4 patas recias (punteras blancas delante, como la foto)
+    const mkLegD = (qx, qz, white) => {
+      const piv = new THREE.Group(); piv.position.set(qx * s, 0.45 * s, qz * s);
+      const l = box(0.2, 0.45, 0.2, gray); l.position.y = -0.22 * s; piv.add(l);
+      if (white) { const paw = box(0.21, 0.12, 0.21, M(0xf0f0f0)); paw.position.y = -0.4 * s; piv.add(paw); }
+      g.add(piv); extras.push({ piv, ph: (qx + qz) * 2 });
+    };
+    mkLegD(-0.3, 0.2, true); mkLegD(0.3, 0.2, true); mkLegD(-0.3, -0.2, false); mkLegD(0.3, -0.2, false);
+    const dtail = box(0.1, 0.1, 0.4, gray);
+    dtail.position.set(0, 0.85 * s, -0.45 * s); dtail.rotation.x = -0.5; g.add(dtail);
+    tailRef = dtail;
   } else if (T.ai === "graze") {
     // pasivos de 4 patas: cuerpo, cabeza con morro, cuernos/lana según tipo
     const body = box(0.9, 0.6, 0.55, M(T.c1)); body.position.y = 0.7 * s; g.add(body);
@@ -1328,11 +1388,71 @@ function spawnMob(type, x, z) {
   const g = rig.group;
   g.position.set(x, groundHeight(x, z, WORLD_H - 1), z);
   scene.add(g);
-  // bebés pasivos: 35% salen crías (mitad de tamaño) que crecen en ~60 s
+  // bebés pasivos: 35% salen crías (mitad de tamaño) que crecen en ~60 s (Estrellita no)
   let baby = false, sc = T.scale || 1;
-  if (T.foe === false && Math.random() < 0.35) { baby = true; sc = sc * 0.5; }
+  if (T.foe === false && T.ai !== "pet" && Math.random() < 0.35) { baby = true; sc = sc * 0.5; }
   g.scale.setScalar(sc);
   zombies.push({ type, T, mesh: g, rig, hp: (baby ? 2 : T.hp + Math.floor(wave * 0.7)), fuse: 0, shootT: 1 + Math.random() * 2, leapT: Math.random() * 2, flash: 0, swing: 0, phase: Math.random() * 6, baby, grow: baby ? 60 : 0, baseScale: T.scale || 1 });
+}
+// cartel con nombre sobre la cabeza (para Estrellita: se ve hasta tras las paredes)
+function makeNameTag(text) {
+  const cv = document.createElement("canvas"); cv.width = 256; cv.height = 64;
+  const c2 = cv.getContext("2d");
+  c2.font = "bold 34px sans-serif"; c2.textAlign = "center"; c2.textBaseline = "middle";
+  c2.lineWidth = 7; c2.strokeStyle = "rgba(0,0,0,0.85)";
+  c2.strokeText(text, 128, 32); c2.fillStyle = "#fff"; c2.fillText(text, 128, 32);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true }));
+  sp.scale.set(1.5, 0.38, 1); sp.position.y = 1.95; sp.renderOrder = 99; // chico; se transparenta solo
+  return sp;
+}
+// 🐶 perritos (Estrellita/Blaky): aparecen en CRAFT, te esperan, y al acercarte se unen
+function spawnDog(x, z, type) {
+  type = type || "dog";
+  spawnMob(type, x, z);
+  const d = [...zombies].reverse().find((q) => q.type === type && !q.tag);
+  if (!d || d.type !== type) return null;
+  d.tamed = false; d.homeX = x; d.homeZ = z; d.biteT = 0; d.tagT = 0; d.idleT = 0; d.spinT = 0; d.mood = "stand";
+  d.maxHp = d.T.hp; d.hp = d.T.hp;
+  d.tag = makeNameTag("⭐ " + (d.T.name || "Perrito"));
+  d.mesh.add(d.tag);
+  return d;
+}
+// poses de perrito: walk (patas en diagonal), stand, sit (traseras dobladas), sleep (tumbado)
+function poseLegs(z, pose) {
+  const L = z.rig.extras;
+  if (pose === "walk") {
+    const w = Math.sin(z.phase) * 0.6, w2 = Math.sin(z.phase + Math.PI) * 0.6;
+    if (L[0]) L[0].piv.rotation.x = w;
+    if (L[3]) L[3].piv.rotation.x = w;
+    if (L[1]) L[1].piv.rotation.x = w2;
+    if (L[2]) L[2].piv.rotation.x = w2;
+  } else if (pose === "sit") {
+    if (L[0]) L[0].piv.rotation.x = 0;
+    if (L[1]) L[1].piv.rotation.x = 0;
+    if (L[2]) L[2].piv.rotation.x = 1.25;
+    if (L[3]) L[3].piv.rotation.x = 1.25;
+  } else if (pose === "sleep") {
+    if (L[0]) L[0].piv.rotation.x = 1.35;
+    if (L[1]) L[1].piv.rotation.x = -1.35;
+    if (L[2]) L[2].piv.rotation.x = 1.35;
+    if (L[3]) L[3].piv.rotation.x = -1.35;
+  } else {
+    for (const e of L) e.piv.rotation.x = 0;
+  }
+}
+function wagTail(z, f) { if (z.rig.tail) z.rig.tail.rotation.z = Math.sin(z.phase * f) * 0.5; }
+// 🐶 separación: dos perritos nunca se enciman (empuje suave si se tocan)
+function separatePet(z, dt) {
+  const m = z.mesh.position;
+  for (const o of zombies) {
+    if (o === z || o.T.ai !== "pet") continue;
+    const ox = m.x - o.mesh.position.x, oz = m.z - o.mesh.position.z;
+    const od = Math.hypot(ox, oz);
+    if (od < 1.3 && od > 0.001) {
+      const push = (1.3 - od) * 3 * dt;
+      m.x += (ox / od) * push; m.z += (oz / od) * push;
+    }
+  }
 }
 function waveComp(n) {
   // composición por oleada: desbloqueo progresivo
@@ -1380,6 +1500,7 @@ function hitMob() {
   const o = new THREE.Vector3(player.pos.x, player.pos.y + player.eyeY(), player.pos.z);
   let best = null, bd = 5.5;
   for (const z of zombies) {
+    if (z.T.ai === "pet") continue; // 🐶 a los perritos no se les pega: el clic los atraviesa
     const c = z.mesh.position.clone(); c.y += 1;
     const to = c.clone().sub(o);
     const d = to.length();
@@ -1416,7 +1537,7 @@ function hitMob() {
 // El esqueleto suelta su arco (35%): recogible que da 60 s de flechas.
 let pickups = [];
 let bowTime = 0, clubTime = 0;
-let stepAcc = 0, wasNight = false, nightT = 0, passiveT = 10, fishT = 6, drownT = 20;
+let stepAcc = 0, wasNight = false, nightT = 0, passiveT = 10, fishT = 6, drownT = 20, craftNightT = 10, craftNightMsg = false, dogSpawned = false;
 // agua cercana (para soltar peces y ahogados): devuelve {x,z} o null
 function findWaterNear(px, pz, r, py) {
   for (let i = 0; i < 10; i++) {
@@ -1438,6 +1559,8 @@ const PASSIVES = {
   pig: { icon: "🐖", name: "Cerdo", hp: 3, speed: 2.0, dmg: 0, coins: 4, xp: 3, c1: 0xe8a0a0, c2: 0xf0b8b8, scale: 0.9, ai: "graze", foe: false },
   sheep: { icon: "🐑", name: "Oveja", hp: 3, speed: 1.4, dmg: 0, coins: 5, xp: 4, c1: 0xdedede, c2: 0xffffff, scale: 1, ai: "graze", foe: false },
   fish: { icon: "🐟", name: "Pez", hp: 2, speed: 2.2, dmg: 0, coins: 3, xp: 2, c1: 0x3d8bff, c2: 0xb8c8d8, scale: 0.7, ai: "swim", foe: false },
+  dog: { icon: "🐶", name: "Estrellita", hp: 20, speed: 3.4, dmg: 2.5, coins: 0, xp: 0, c1: 0x707a8c, c2: 0x7d8899, scale: 0.9, ai: "pet", foe: false },
+  dogb: { icon: "🐶", name: "Blaky", hp: 20, speed: 3.4, dmg: 2.5, coins: 0, xp: 0, c1: 0x26262e, c2: 0x30303a, scale: 0.9, ai: "pet", foe: false },
 };
 // Recogibles: arco del esqueleto, garrote del bruto, carne cruda/cocinada de pasivos, fruta de los árboles.
 const FRUITS = {
@@ -1611,6 +1734,12 @@ function shootPlayerArrow() {
 function killMob(z) {
   scene.remove(z.mesh);
   zombies.splice(zombies.indexOf(z), 1);
+  if (z.T.ai === "pet") { // 🐶 perritos inmortales: sin botín, vuelven al amanecer
+    toast("⭐ " + (z.T.name || "Perrito") + " cayó… volverá contigo al amanecer 🌅");
+    S("hurt");
+    hud();
+    return;
+  }
   coins += z.T.coins + wave * 2; gainXp(z.T.xp);
   S("pop");
   if (z.type === "skeleton" && Math.random() < 0.35) {
@@ -1691,9 +1820,10 @@ function tickArrows(dt) {
     const bp = a.mesh.position;
     const hitBlock = world.getBlock(Math.floor(bp.x), Math.floor(bp.y), Math.floor(bp.z)) !== B.AIR;
     if (!a.foe) {
-      // flecha del jugador: busca bicho
+      // flecha del jugador: busca bicho (a los perritos no les da)
       let hit = null;
       for (const z of zombies) {
+        if (z.T.ai === "pet") continue;
         const mp = z.mesh.position;
         if (Math.hypot(mp.x - bp.x, (mp.y + 1) - bp.y, mp.z - bp.z) < 1.1) { hit = z; break; }
       }
@@ -1720,6 +1850,7 @@ function hurtPlayer(n) {
 }
 function tickMobs(dt) {
   if (paused || dead || !running) return;
+  const nightM = dayCycle ? Math.sin(dayTime * Math.PI * 2) < -0.15 : false; // noche (para la quema solar)
   // la otra mitad de la horda aporrea la tienda (solo arena ZS)
   if (spawnPoint.planet) shopTick(dt);
   const px = player.pos.x, pz = player.pos.z;
@@ -1733,6 +1864,32 @@ function tickMobs(dt) {
       z.flash -= dt;
       for (const mt of z.rig.mats) mt.emissive.setHex(0x771111);
       if (z.flash <= 0) for (const mt of z.rig.mats) mt.emissive.setHex(0x000000);
+    }
+    // ☀️ al salir el sol los monstruos se prenden fuego (craft, bajo el cielo, fuera del agua)
+    if (mode === "craft" && z.T.foe !== false && z.type !== "drowned" && dayCycle && !nightM) {
+      z.burnT = (z.burnT || 0) + dt;
+      if (z.burnT > 0.5) {
+        z.burnT = 0;
+        const bX = Math.floor(m.x), bHe = Math.floor(m.y), bZ = Math.floor(m.z);
+        const inWater = world.getBlock(bX, bHe, bZ) === B.WATER || world.getBlock(bX, bHe + 1, bZ) === B.WATER;
+        let shade = false;
+        if (!inWater) {
+          for (let sy = bHe + 2; sy <= bHe + 12 && sy < WORLD_H; sy++) {
+            if (isSolid(world.getBlock(bX, sy, bZ))) { shade = true; break; }
+          }
+        }
+        if (!inWater && !shade) {
+          z.hp -= 2;
+          z.wasBurning = true;
+          z.flash = Math.max(z.flash, 0.05);
+          for (const mt of z.rig.mats) mt.emissive.setHex(0xcc4400);
+          spawnFlame(m.x, m.y + 1.2, m.z);
+          if (z.hp <= 0) { killMob(z); continue; }
+        } else if (z.wasBurning) {
+          z.wasBurning = false;
+          if (z.flash <= 0) for (const mt of z.rig.mats) mt.emissive.setHex(0x000000);
+        }
+      }
     }
     if (z.swing > 0) z.swing -= dt;
     // animación: balanceo de brazos/piernas al moverse (los pasivos usan su propia velocidad)
@@ -1822,6 +1979,119 @@ function tickMobs(dt) {
           z.mesh.rotation.y = Math.atan2(dx, dz);
         }
         meleeHit(z, d, dt);
+      }
+      continue;
+    }
+    // 🐶 PERRITOS (pet): te esperan, te siguen a tu lado y muerden a tus enemigos
+    if (z.T.ai === "pet") {
+      z.biteT = (z.biteT || 0) - dt;
+      z.tagT = (z.tagT || 0) + dt;
+      if (z.tag) z.tag.material.opacity = z.tagT < 4 ? 1 : Math.max(0.22, 1 - (z.tagT - 4) * 0.3); // se transparenta solo
+      if (z.hp < (z.maxHp || z.T.hp)) z.hp = Math.min(z.maxHp || z.T.hp, z.hp + dt * 1.5); // se curan solos
+      z.phase += dt * (1.5 + (z.spd || 0) * 2.5);
+      const nm = z.T.name || "Perrito";
+      if (!z.tamed) {
+        // te espera cerca de casa: si te acercas, ¡se une!
+        z.leapT -= dt;
+        if (z.leapT <= 0) { z.leapT = 3 + Math.random() * 3; z.wander = Math.random() * Math.PI * 2; }
+        const hd0 = Math.hypot(dx, dz);
+        if (hd0 < 4.5) {
+          z.tamed = true; z.maxHp = z.T.hp; z.hp = z.T.hp;
+          toast("⭐ ¡" + nm + " se unió a tu aventura! Te seguirá y te defenderá 🐶");
+          S("bark"); S("pop");
+        } else if (hd0 > 2) {
+          const hx = (z.homeX ?? m.x) - m.x, hz = (z.homeZ ?? m.z) - m.z;
+          const hh = Math.hypot(hx, hz);
+          if (hh > 6) { m.x += (hx / hh) * z.T.speed * 0.5 * dt; m.z += (hz / hh) * z.T.speed * 0.5 * dt; z.spd = z.T.speed * 0.5; }
+          else if (hd0 < 12) { m.x += (dx / hd0) * z.T.speed * 0.4 * dt; m.z += (dz / hd0) * z.T.speed * 0.4 * dt; z.spd = z.T.speed * 0.4; }
+          else { m.x += Math.sin(z.wander || 0) * z.T.speed * 0.25 * dt; m.z += Math.cos(z.wander || 0) * z.T.speed * 0.25 * dt; z.spd = z.T.speed * 0.25; }
+          snapMob(z);
+          z.mesh.rotation.y = Math.atan2(dx, dz);
+        } else z.spd = 0;
+        separatePet(z, dt); snapMob(z); // nunca encimados, pegados al suelo
+        poseLegs(z, (z.spd || 0) > 0.1 ? "walk" : "stand");
+        if (z.rig.head) z.rig.head.mesh.rotation.x = Math.sin(z.phase * 0.5) * 0.08;
+        wagTail(z, 1.2);
+        continue;
+      }
+      const pMoving = !!(input.forward || input.back || input.left || input.right);
+      // domesticada: muerde al enemigo más cercano (hasta 14)
+      let foe = null, fd = 14;
+      for (const o of zombies) {
+        if (o === z || o.T.foe === false) continue;
+        const od = Math.hypot(o.mesh.position.x - m.x, o.mesh.position.z - m.z);
+        if (od < fd) { fd = od; foe = o; }
+      }
+      if (foe) {
+        z.idleT = 0; z.mood = "stand";
+        const fm = foe.mesh.position;
+        const fx = fm.x - m.x, fz = fm.z - m.z, fdd = Math.hypot(fx, fz) || 1;
+        if (fdd > 1.6) { m.x += (fx / fdd) * 4.6 * dt; m.z += (fz / fdd) * 4.6 * dt; z.spd = 4.6; snapMob(z); }
+        else if (z.biteT <= 0) {
+          z.biteT = 0.8;
+          foe.hp -= 2.5; foe.flash = 0.15;
+          S("bark");
+          spawnBreakBurst(fm.x, fm.y + 1, fm.z, 0xff5533); // ¡ñam!
+          if (foe.hp <= 0) { killMob(foe); z.spinT = 0.6; S("bark"); } // ¡vuelta de la victoria!
+        } else z.spd = 0;
+        z.mesh.rotation.y = Math.atan2(fx, fz);
+      } else {
+        // sin enemigos: te sigue a tu LADO (nunca en la línea de tiro); quieto = sentarse/dormir/jugar
+        if (pMoving) {
+          if ((z.idleT || 0) > 6) { z.spinT = 0.6; S("bark"); } // ¡qué alegría verte moverte! vuelta + salto
+          z.idleT = 0; z.mood = "stand";
+        } else {
+          z.idleT = (z.idleT || 0) + dt;
+          if (z.idleT > 18) { if (z.mood !== "sleep") { z.mood = "sleep"; toast("💤 " + nm + " se echó a dormir… (muévete y se despierta)"); } }
+          else if (z.idleT > 6) z.mood = "sit";
+          else z.mood = "stand";
+        }
+        // punto al LADO (formación: 0 izquierda, 1 derecha, resto atrás — nunca encimados)
+        const fx0 = -Math.sin(player.yaw), fz0 = -Math.cos(player.yaw);
+        const pack = zombies.filter((q) => q.T.ai === "pet");
+        const slot = pack.indexOf(z) % 3;
+        let offX, offZ;
+        if (slot === 0) { offX = fz0 * 1.7; offZ = -fx0 * 1.7; }
+        else if (slot === 1) { offX = -fz0 * 1.7; offZ = fx0 * 1.7; }
+        else { offX = -fx0 * (2.2 + slot); offZ = -fz0 * (2.2 + slot); }
+        const desX = px + offX, desZ = pz + offZ;
+        const gx = desX - m.x, gz = desZ - m.z, gd = Math.hypot(gx, gz);
+        const hd = Math.hypot(dx, dz) || 0.001;
+        if (hd > 30) { m.x = desX; m.z = desZ; snapMob(z); z.spd = 0; }
+        else if (gd > 1.1) { const sp = hd > 10 ? 5 : z.T.speed; m.x += (gx / gd) * sp * dt; m.z += (gz / gd) * sp * dt; z.spd = sp; snapMob(z); }
+        else z.spd = 0;
+        z.mesh.rotation.y = Math.atan2(dx, dz);
+      }
+      separatePet(z, dt); // nunca encimados (ni peleando ni siguiéndote)
+      if (z.spinT > 0) { // 🎾 juega: vuelta + salto
+        z.spinT -= dt;
+        z.mesh.rotation.y += dt * 10.5;
+        const pr = 1 - Math.max(0, z.spinT) / 0.6;
+        snapMob(z); m.y += Math.sin(pr * Math.PI) * 0.7;
+        poseLegs(z, "walk");
+        if (z.rig.head) z.rig.head.mesh.rotation.x = -0.2;
+        wagTail(z, 3);
+      } else {
+        snapMob(z);
+        if ((z.spd || 0) > 0.1) { // andando: patas en diagonal
+          poseLegs(z, "walk");
+          if (z.rig.head) z.rig.head.mesh.rotation.x = Math.sin(z.phase * 0.5) * 0.08;
+        } else if (foe) { // quieto en combate: alerta
+          poseLegs(z, "stand");
+          if (z.rig.head) z.rig.head.mesh.rotation.x = 0.3;
+        } else if (z.mood === "sleep") { // 😴 dormido: tumbado, cabeza gacha
+          poseLegs(z, "sleep");
+          m.y -= 0.3;
+          if (z.rig.head) z.rig.head.mesh.rotation.x = 0.55;
+        } else if (z.mood === "sit") { // 🪑 sentado: traseras dobladas, cabeza alta
+          poseLegs(z, "sit");
+          m.y -= 0.16;
+          if (z.rig.head) z.rig.head.mesh.rotation.x = -0.25;
+        } else {
+          poseLegs(z, "stand");
+          if (z.rig.head) z.rig.head.mesh.rotation.x = Math.sin(z.phase * 0.5) * 0.08;
+        }
+        wagTail(z, z.mood === "sleep" ? 0.6 : 2.2);
       }
       continue;
     }
@@ -2253,6 +2523,20 @@ function spawnFootstep() {
   scene.add(m);
   particles.push({ mesh: m, life: 0.9 });
 }
+// llamitas del sol: cubitos naranjas que suben (monstruos quemándose de día)
+function spawnFlame(x, y, z) {
+  if (!scene) return;
+  for (let i = 0; i < 3; i++) {
+    if (particles.length > 60) { const old = particles.shift(); scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh.material.dispose(); }
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.16, 0.12),
+      new THREE.MeshBasicMaterial({ color: Math.random() < 0.5 ? 0xff7a00 : 0xffd23c, transparent: true, opacity: 0.95 })
+    );
+    m.position.set(x + (Math.random() - 0.5) * 0.6, y + Math.random() * 0.5, z + (Math.random() - 0.5) * 0.6);
+    scene.add(m);
+    particles.push({ mesh: m, life: 0.4 + Math.random() * 0.3, rise: 1.6 + Math.random() });
+  }
+}
 // estallido de cubitos del color del bloque justo donde rompes/pones (en la cruz central)
 function spawnBreakBurst(x, y, z, color) {
   if (!scene) return;
@@ -2277,7 +2561,8 @@ function tickParticles(dt) {
       p.mesh.position.y += p.vy * dt;
       p.vy -= 12 * dt;
       p.mesh.rotation.x += dt * 5; p.mesh.rotation.y += dt * 4;
-    } else p.mesh.position.y += dt * 0.35; // huellas: suben y se disipan
+    } else if (p.rise !== undefined) { p.mesh.position.y += p.rise * dt; p.mesh.rotation.y += dt * 6; } // llamas: suben
+    else p.mesh.position.y += dt * 0.35; // huellas: suben y se disipan
     p.mesh.material.opacity = Math.max(0, p.life * 0.6);
     if (p.life <= 0) { scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); particles.splice(i, 1); }
   }
@@ -2451,10 +2736,10 @@ function tick(t) {
   ambT += dt;
   if (ambT > 9) { ambT = -Math.random() * 3; playAmbient(nightNow); }
   tickSiren(dt, nightNow && mode === "craft" && !spawnPoint.planet);
-  // pasivos de CRAFT: aparecen solos hasta 5
+  // pasivos de CRAFT: aparecen solos hasta 5 (Estrellita no cuenta)
   if (!spawnPoint.planet) {
     passiveT = (passiveT || 0) + dt;
-    const nPas = zombies.filter((z) => z.T.foe === false).length;
+    const nPas = zombies.filter((z) => z.T.foe === false && z.T.ai !== "pet").length;
     if (passiveT > 15 && nPas < 5) {
       passiveT = 0;
       const pk = ["cow", "pig", "sheep"][Math.floor(Math.random() * 3)];
@@ -2470,6 +2755,44 @@ function tick(t) {
         const w = findWaterNear(player.pos.x, player.pos.z, 16, player.pos.y);
         if (w) { spawnMob("fish", w.x, w.z); if (Math.random() < 0.5) spawnMob("fish", w.x + 1, w.z - 1); }
       }
+    }
+    // 🐶 PERRITOS en CRAFT: aparecen una vez cerca de ti; si falta alguno, vuelve al amanecer
+    if (mode === "craft") {
+      if (!dogSpawned && player) {
+        dogSpawned = true;
+        spawnDog(player.pos.x + 6, player.pos.z + 4, "dog");
+        spawnDog(player.pos.x - 5, player.pos.z + 6, "dogb");
+        setTimeout(() => { if (running && !paused) toast("🐶 ¿Unos perritos? Acércate a saludar…"); }, 4000);
+      }
+      if (!nightNow && player) {
+        for (const dt2 of ["dog", "dogb"]) {
+          if (!zombies.some((q) => q.type === dt2)) {
+            const dd = spawnDog(player.pos.x + 3, player.pos.z + 3, dt2);
+            if (dd) { dd.tamed = true; toast("⭐ ¡" + dd.T.name + " volvió a tu lado! 🐶"); S("bark"); }
+          }
+        }
+      }
+    }
+    // 🌙 monstruos de noche en CRAFT (supervivencia): salen de noche, el sol los quema
+    if (mode === "craft") {
+      craftNightT = (craftNightT || 0) + dt;
+      const nFoes = zombies.filter((z) => z.T.foe !== false && z.type !== "drowned").length;
+      if (nightNow && craftNightT > 18 && nFoes < 6) {
+        craftNightT = 0;
+        const pool = ["zombie", "zombie", "skeleton", "spider", "creeper", "runner"];
+        const tp = pool[(Math.random() * pool.length) | 0];
+        for (let tries = 0; tries < 4; tries++) {
+          const na = Math.random() * Math.PI * 2, rr = 16 + Math.random() * 8;
+          const sx = Math.round(player.pos.x + Math.cos(na) * rr), sz = Math.round(player.pos.z + Math.sin(na) * rr);
+          const gy2 = groundHeight(sx, sz, WORLD_H - 1);
+          const below = world.getBlock(sx, Math.max(1, gy2 - 1), sz);
+          if (below === B.WATER || below === B.AIR) continue; // ni agua ni volando
+          spawnMob(tp, sx, sz);
+          break;
+        }
+      }
+      if (nightNow && !craftNightMsg) { craftNightMsg = true; toast("🌙 Se hizo de noche… ¡vienen monstruos! Aguanta hasta el amanecer"); S("night"); }
+      if (!nightNow && craftNightMsg) { craftNightMsg = false; craftNightT = 10; toast("☀️ ¡Amanece! El sol quema a los monstruos 🔥"); }
     }
     // ahogados de noche donde haya agua (hasta 3; de día como mucho 1 merodeador)
     drownT = (drownT || 0) + dt;

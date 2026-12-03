@@ -55,6 +55,7 @@ export const sfx = {
   pop() { tone(500, 0.07, "square", 0.07, 900); },
   hurt() { tone(300, 0.2, "sawtooth", 0.1, 120); },
   oink() { tone(180, 0.09, "square", 0.045, 120); setTimeout(() => tone(150, 0.1, "square", 0.04, 100), 110); },
+  bark() { tone(520, 0.09, "square", 0.09, 300); setTimeout(() => tone(640, 0.1, "square", 0.09, 280), 120); }, // ¡guau-guau! de Estrellita 🐶
   hmm() { tone(140, 0.12, "square", 0.045, 110); setTimeout(() => tone(165, 0.14, "square", 0.04, 130), 150); }, // villager haggle
   splash() { noise(0.2, 1500, 0.08); },
   toolbreak() { noise(0.12, 2000, 0.1); tone(300, 0.15, "square", 0.07, 80); },
