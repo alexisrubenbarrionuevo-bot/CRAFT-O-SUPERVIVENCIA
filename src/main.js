@@ -738,9 +738,9 @@ function updateViewItem() {
 }
 function tickViewmodel(dt, moving) {
   if (!vmGroup) return;
-  // en táctil el brazo se trae al centro (en PC sigue a la derecha como siempre)
+  // en táctil el brazo va AL CENTRO (en PC sigue a la derecha como siempre)
   const touchUI = document.body.classList.contains("android") || document.body.classList.contains("touch");
-  vmGroup.position.x = touchUI ? -0.18 : 0;
+  vmGroup.position.x = touchUI ? -0.27 : 0;
   if (moving) bobT += dt * 9; // balanceo al andar
   if (swingT > 0) {
     swingT -= dt;
