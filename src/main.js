@@ -159,22 +159,25 @@ function wireMenu() {
     if (e.key === "t" || e.key === "T") { if (running && !paused && spawnPoint.planet) pointToShelter(); }
     if (e.key === "g" || e.key === "G") { if (running && !paused) { if ($("weaponPanel") && !$("weaponPanel").hidden) closeWeaponPanel(); else openWeaponPanel(); } }
   });
-  // botones del horno + refugio junto a la tienda (se crean una vez)
+  // botones del horno + refugio + armas: viven en #quickBtns (columna derecha en
+  // PC; en Android el contenedor sube a la barra superior — ver CSS #quickBtns)
+  if (!$("quickBtns")) {
+    const q = document.createElement("div");
+    q.id = "quickBtns";
+    document.body.appendChild(q);
+  }
   if (!$("svOvenBtn")) {
     const mk = (id, txt, title, fn) => {
       const b = document.createElement("button");
       b.id = id; b.textContent = txt; b.title = title;
-      b.style.cssText = "position:fixed;z-index:30;background:rgba(0,0,0,.55);color:#fff;border:2px solid rgba(255,155,46,.8);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:15px";
+      b.style.cssText = "background:rgba(0,0,0,.55);color:#fff;border:2px solid rgba(255,155,46,.8);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:15px";
       b.addEventListener("click", fn);
-      document.body.appendChild(b);
+      $("quickBtns").appendChild(b);
       return b;
     };
-    const o = mk("svOvenBtn", "🔥 Horno", "Horno: cocinar carne (H)", () => { if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) closeOven(); else openOven(); });
-    o.style.right = "12px"; o.style.top = "240px";
-    const s = mk("svShelterBtn", "🏠 Refugio", "Dónde está mi refugio (T)", () => pointToShelter());
-    s.style.right = "12px"; s.style.top = "282px";
-    const w = mk("svWeaponBtn", "🗡 Armas", "Espadas fabricables (G)", () => { if ($("weaponPanel") && !$("weaponPanel").hidden) closeWeaponPanel(); else openWeaponPanel(); });
-    w.style.right = "12px"; w.style.top = "324px";
+    mk("svOvenBtn", "🔥 Horno", "Horno: cocinar carne (H)", () => { if ($("zsOvenPanel") && !$("zsOvenPanel").hidden) closeOven(); else openOven(); });
+    mk("svShelterBtn", "🏠 Refugio", "Dónde está mi refugio (T)", () => pointToShelter());
+    mk("svWeaponBtn", "🗡 Armas", "Espadas fabricables (G)", () => { if ($("weaponPanel") && !$("weaponPanel").hidden) closeWeaponPanel(); else openWeaponPanel(); });
   }
   // botón para cambiar de modo sin salir: Craft <-> Supervivencia (con monstruos)
   if (!$("modeSwitchBtn")) {
@@ -754,6 +757,7 @@ function breakBlock() {
   swingT = 0.28;
   S("dig", h.id); S("break");
   world.setBlock(h.x, h.y, h.z, B.AIR);
+  spawnBreakBurst(h.x, h.y, h.z, BLOCK_COLORS[h.id] === undefined ? 0x999999 : BLOCK_COLORS[h.id]); // escombro en la cruz
   queueRemeshAround(h.x, h.z);
   dropPickup("block:" + h.id, h.x + 0.5, h.y + 0.45, h.z + 0.5); // cae al suelo: acércate y lo atrapas
   // talar un árbol tira fruta: tronco 35%, hojas 20% (manzana/naranja/durazno curan al recoger)
@@ -825,6 +829,7 @@ function placeBlock() {
   S("place");
   swingT = 0.28;
   world.setBlock(x, y, z, hotbar[selSlot]);
+  spawnBreakBurst(x, y, z, BLOCK_COLORS[hotbar[selSlot]] === undefined ? 0x999999 : BLOCK_COLORS[hotbar[selSlot]]); // polvillo en la cruz
   queueRemeshAround(x, z);
 }
 function queueRemeshAround(x, z) {
@@ -910,10 +915,10 @@ function buildSirenHead() {
   add(1.0, 12, 1.0, dark, -0.8, 6, 0); // piernas larguísimas
   add(1.0, 12, 1.0, dark, 0.8, 6, 0);
   add(2.0, 8, 1.1, darker, 0, 16, 0); // torso escuálido
-  add(0.7, 9, 0.7, dark, -1.7, 15, 0); // brazos caídos
-  add(0.7, 9, 0.7, dark, 1.7, 15, 0);
+  const armL = add(0.7, 9, 0.7, dark, -1.7, 15, 0); // brazos caídos
+  const armR = add(0.7, 9, 0.7, dark, 1.7, 15, 0);
   add(0.8, 1.8, 0.8, dark, 0, 20.9, 0); // cuello
-  add(1.6, 1.4, 1.6, darker, 0, 22.4, 0); // cabeza
+  const head = add(1.6, 1.4, 1.6, darker, 0, 22.4, 0); // cabeza
   const hornM = new THREE.MeshBasicMaterial({ color: 0x23262e });
   add(2.6, 1.2, 1.2, hornM, -2.1, 22.9, 0); // bocinas
   add(2.6, 1.2, 1.2, hornM, 2.1, 22.9, 0);
@@ -922,6 +927,7 @@ function buildSirenHead() {
   lampL.position.set(-3.45, 22.9, 0); g.add(lampL);
   const lampR = lampL.clone(); lampR.position.x = 3.45; g.add(lampR);
   g.userData.lampL = lampL; g.userData.lampR = lampR; g.userData.blink = false;
+  g.userData.armL = armL; g.userData.armR = armR; g.userData.head = head;
   return g;
 }
 // claro para el Siren Head: suelo seco sin troncos en ±6 y camino hasta ti con
@@ -957,7 +963,7 @@ function tickSiren(dt, active) {
     const g = buildSirenHead();
     g.position.set(s.x, groundHeight(s.x, s.z, WORLD_H - 1), s.z);
     scene.add(g);
-    siren = { g, humT: 0 };
+    siren = { g, humT: 0, moveT: 5 + Math.random() * 4, twitchT: 2 + Math.random() * 3, twitch: 0 };
     sirenWailT = 2 + Math.random() * 4;
     if (!sirenToastDone) { sirenToastDone = true; toast("📡 Algo gigante se mueve a lo lejos… no hace nada, solo mira"); }
   }
@@ -971,15 +977,39 @@ function tickSiren(dt, active) {
   }
   siren.g.lookAt(player.pos.x, p.y, player.pos.z); // te mira…
   siren.g.rotation.z = Math.sin(performance.now() / 1000 * 0.5) * 0.02; // …balanceándose
-  siren.humT += dt; // luces rojas alternas en las bocinas
-  if (siren.humT > 0.5) {
+  // se DESPLAZA: cada 5-9 s da un paso lateral (con chasquido) sin acercarse
+  siren.moveT -= dt;
+  if (siren.moveT <= 0) {
+    siren.moveT = 5 + Math.random() * 4;
+    const ang = Math.atan2(p.x - player.pos.x, p.z - player.pos.z) + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35);
+    const r = Math.min(62, Math.max(48, Math.hypot(p.x - player.pos.x, p.z - player.pos.z)));
+    const s = { x: player.pos.x + Math.sin(ang) * r, z: player.pos.z + Math.cos(ang) * r };
+    p.set(s.x, groundHeight(s.x, s.z, WORLD_H - 1), s.z);
+    S("static");
+  }
+  siren.humT += dt; // luces rojas alternas (más rápido cuanto más cerca esté)
+  if (siren.humT > (d < 52 ? 0.22 : 0.5)) {
     siren.humT = 0;
     siren.g.userData.blink = !siren.g.userData.blink;
     siren.g.userData.lampL.visible = siren.g.userData.blink;
     siren.g.userData.lampR.visible = !siren.g.userData.blink;
   }
+  // brazos que se mecen + cabeza que da tirones (más miedo, sigue sin tocarte)
+  const tt = performance.now() / 1000;
+  siren.g.userData.armL.rotation.z = 0.06 + Math.sin(tt * 0.7) * 0.1;
+  siren.g.userData.armR.rotation.z = -0.06 - Math.sin(tt * 0.7 + 1) * 0.1;
+  siren.twitchT -= dt;
+  if (siren.twitchT <= 0) { siren.twitchT = 1.5 + Math.random() * 4; siren.twitch = 0.18; S("static"); }
+  if (siren.twitch > 0) {
+    siren.twitch -= dt;
+    siren.g.userData.head.rotation.y = (Math.random() - 0.5) * 0.9; // tirón de cabeza
+  } else siren.g.userData.head.rotation.y *= 0.8;
   sirenWailT -= dt;
-  if (sirenWailT <= 0) { sirenWailT = 12 + Math.random() * 10; S("siren"); } // sirena lejana cada poco
+  if (sirenWailT <= 0) { // sirena lejana; de cerca grita doble
+    sirenWailT = (d < 52 ? 6 : 12) + Math.random() * 10;
+    S("siren");
+    if (d < 52) setTimeout(() => S("siren"), 2200);
+  }
 }
 // ---------- clases ----------
 const CLASSES = [
@@ -2223,11 +2253,31 @@ function spawnFootstep() {
   scene.add(m);
   particles.push({ mesh: m, life: 0.9 });
 }
+// estallido de cubitos del color del bloque justo donde rompes/pones (en la cruz central)
+function spawnBreakBurst(x, y, z, color) {
+  if (!scene) return;
+  for (let i = 0; i < 9; i++) {
+    if (particles.length > 60) { const old = particles.shift(); scene.remove(old.mesh); old.mesh.geometry.dispose(); }
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.13, 0.13),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95 })
+    );
+    m.position.set(x + 0.5 + (Math.random() - 0.5) * 0.7, y + 0.5 + (Math.random() - 0.5) * 0.7, z + 0.5 + (Math.random() - 0.5) * 0.7);
+    scene.add(m);
+    particles.push({ mesh: m, life: 0.5 + Math.random() * 0.3, vx: (Math.random() - 0.5) * 3, vy: Math.random() * 3.5, vz: (Math.random() - 0.5) * 3 });
+  }
+}
 function tickParticles(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.life -= dt;
-    p.mesh.position.y += dt * 0.35;
+    if (p.vx !== undefined) { // escombro con física: vuela y cae
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.vy -= 12 * dt;
+      p.mesh.rotation.x += dt * 5; p.mesh.rotation.y += dt * 4;
+    } else p.mesh.position.y += dt * 0.35; // huellas: suben y se disipan
     p.mesh.material.opacity = Math.max(0, p.life * 0.6);
     if (p.life <= 0) { scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); particles.splice(i, 1); }
   }
